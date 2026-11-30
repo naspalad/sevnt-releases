@@ -60,6 +60,16 @@ const ALLOWED_CLIP_FIELDS = new Set([
   // (+ splits for the filmstrip). Without this the cut is baked into the
   // delivered file but gone from the editor on a History reopen.
   'timeline',
+  // [COMPLETE-STATUS] True once the user has actually gone through Apply
+  // (Caption Editor) or Render All / applied a crop, as opposed to the clip
+  // just having a `file` from the initial Find Highlight cut. persistClipPatch
+  // is only ever reached from those user-triggered actions (never from the
+  // pipeline's own first write of report.json), so stamping it unconditionally
+  // below is a reliable signal for history-gallery's "Complete" badge.
+  'editApplied',
+  // [RATIO-PER-CLIP] Per-clip output aspect/format override. Falls back to the
+  // batch-wide cfg.format when unset — see renderer.js formatForAspect() callers.
+  'outputFormat',
 ]);
 
 function sessionRootForOutput(outputFile) {
@@ -91,6 +101,12 @@ function persistClipPatch({ outputFile, clipIndex, patch } = {}) {
       if (key === 'thumbnail' && !value) continue;
       safePatch[key] = value;
     }
+    // [COMPLETE-STATUS] Every call here comes from a genuine user action
+    // (Caption Editor Apply, Render All, crop-studio bake) — never from the
+    // pipeline's initial auto-cut write. Stamp it regardless of what the
+    // caller's patch contained, so history-gallery can tell "just auto-cut by
+    // Find Highlight" apart from "the user actually applied/rendered this".
+    safePatch.editApplied = true;
     if (!Object.keys(safePatch).length) {
       return { updated: false, reason: 'empty-patch', reportPath };
     }

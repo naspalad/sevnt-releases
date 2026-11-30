@@ -65,6 +65,12 @@
     if (!clip.srcVideo) return off('no-source');
     const mainRatio = (opts && opts.mainRatio) || 0;
     const mismatch = mainRatio > 0 && Math.abs(mainRatio - out.ratio) / out.ratio > 0.03;
+    // [RENDERED-FORMAT] `mismatch` alone misses a format change between two
+    // formats that SHARE a ratio — Face and Blur are both 9:16, so switching
+    // between them never trips the ratio check, and every "file already
+    // matches" skip below used to fire anyway, leaving the live layer off and
+    // the OLD format's file on screen with nothing to say it was stale.
+    const formatChanged = clip._renderedFormat != null && clip._renderedFormat !== out.format;
     const start = Number.isFinite(clip.start) ? clip.start : 0;
     // Blur format: the whole picture stays in the middle, the empty space is the same picture blurred.
     // A file that is already 9:16 was rendered that way, so only a shape mismatch needs the live view.
@@ -81,10 +87,10 @@
         const editor = ((opts && opts.kind) || 'dashboard') === 'editor';
         const stamp = editor ? clip.frameSigRaw : clip.frameSigFile;
         const baked = editor ? (stamp === sig && !clip.editPlate) : (stamp === sig || (stamp === undefined && !clip.previewOnly));
-        if (!mismatch && !clip.framePending && baked) return off('file-matches');
+        if (!mismatch && !formatChanged && !clip.framePending && baked) return off('file-matches');
         return { use: true, mode: 'blur', start, x: 0.5, y: 0.5, scale: 1, kf, bc };
       }
-      if (!mismatch) return off('file-matches');
+      if (!mismatch && !formatChanged) return off('file-matches');
       return { use: true, mode: 'blur', start, x: 0.5, y: 0.5, scale: 1, kf: [] };
     }
     if (clip.splitCrop || clip.splitPending) return off('split');        // composite of two boxes
@@ -105,7 +111,7 @@
       // A burned file carries captions/titles/watermark/effects for the framing it was rendered with.
       // It is only re-framed live when the picture is the wrong shape or a new crop is still being baked.
       const burned = clip.subsBurned || clip.titlesBurned || clip.fxBurned || clip.watermarkBurnedSnapshot;
-      if (burned && !mismatch && !clip.framePending && !(opts && opts.forceClean)) return off('burned');
+      if (burned && !mismatch && !formatChanged && !clip.framePending && !(opts && opts.forceClean)) return off('burned');
       if (!clip.previewOnly && timelineEdits(clip)) return off('non-linear');
     }
     // Smart face tracking is baked into the Dashboard's rendered file, but the Editor plays the clean
@@ -118,7 +124,7 @@
         trackKf = kfs.map((k) => ({ t: k.t, x: clamp(Number(k.target.x) || 0, 0, 1), y: clamp(Number(k.target.y) || 0, 0, 1) }));
       }
     }
-    if (!hasManualFraming(clip) && !mismatch && !trackKf && !forced) return off('file-matches');
+    if (!hasManualFraming(clip) && !mismatch && !formatChanged && !trackKf && !forced) return off('file-matches');
     if (trackKf) {
       const sc = Number(clip.trackPlan.keyframes[0].target.scale);
       return { use: true, start, x: trackKf[0].x, y: trackKf[0].y, scale: Number.isFinite(sc) ? clamp(sc, 0.3, 1) : 1, kf: trackKf.sort((a, b) => a.t - b.t) };

@@ -3897,7 +3897,20 @@ function buildAss(cues, fontSize, style, yPos, xPos, anim = 'pop', glow = true, 
   // would overflow. A per-cue shrink was rejected: several code paths below
   // (box width/position, per-word \fs, the [V4+ Styles] Fontsize baked once
   // into `head`) all trust ONE cue-independent size for this burn pass.
-  {
+  // [KIN-FIT-WIDTH-SKIP] A "Caption animasi" (kinetic) template lays its own
+  // words out word-by-word/chunk-by-chunk with its own wrapping — it never
+  // renders a cue as one full-width line, so measuring the WHOLE cue text
+  // here for overflow is meaningless for it, and shrinking `fontSize` (shared
+  // below with the kinetic layout's `k = fontSize/64`) silently undersized
+  // every kinetic caption versus its preview, which never ran this guard
+  // (kineticCaptionTitle() in renderer.js reads subtitleFontSize raw). That
+  // produced the "preview besar, hasil ekspor kecil" report: the shrink ratio
+  // (seen live at ~0.62) had nothing to do with the kinetic text at all.
+  const __kinCapActive = (() => {
+    const [kid] = String(kineticCaption || '').split('@');
+    return !!(kid && KT.TEMPLATES[kid] && /^(cap|cc)_/.test(kid));
+  })();
+  if (!__kinCapActive) {
     const fitFontsDir = assFontsDirFs();
     const capMaxWidthPx = Math.max(40, PR.w - 2 * marginX);
     let widestCuePx = 0;
@@ -7846,9 +7859,17 @@ function dimVf(cfg) {
   const d = Math.max(0, Math.min(0.6, +(cfg && cfg.captionDim) || 0));
   return d > 0 ? `drawbox=x=0:y=0:w=iw:h=ih:color=black@${d.toFixed(2)}:t=fill` : '';
 }
-function kinCapParam(cfg) {
-  const id = (cfg && cfg.captionKinetic) || '';
-  return id && cfg.subtitleGlow !== false ? `${id}@glow` : id;   // [CAP-QUOTE] glow flag (align dropped)
+// [CAPTION-KINETIC-FRESH] `style` (when passed) is whatever the renderer just
+// built for THIS render call, straight from its own live state.cfg — always
+// current. `cfg` is renderClipEdit's own parameter, documented there as
+// existing for the sticker-AI fallback, not guaranteed fresh for style; a
+// Caption animasi change made after a clip's first cut kept burning with
+// whichever animation was active back then because every caller here read
+// cfg.captionKinetic only. Prefer style's copy when the caller has one.
+function kinCapParam(cfg, style) {
+  const id = (style && style.captionKinetic != null ? style.captionKinetic : (cfg && cfg.captionKinetic)) || '';
+  const glowOn = style ? style.subtitleGlow !== false : (cfg && cfg.subtitleGlow !== false);
+  return id && glowOn ? `${id}@glow` : id;   // [CAP-QUOTE] glow flag (align dropped)
 }
 // [WPC-AUTO] Kata per caption: a number, or 'auto' = natural 1–3 word cues
 // (KT.mixChunks; the Lirik look always uses it).
@@ -15903,6 +15924,16 @@ async function runPipeline({ source, sessionDir, cfg, binPaths, subtitleFile, no
       file: renderedFiles[i],
       srcVideo: inputPath,
       thumbnail: c.thumbnail || thumbPath,
+      // [COMPLETE-STATUS] This is the auto-cut from Find Highlight, not a
+      // user Apply/Render — explicit false (not just "missing") so
+      // history-gallery's hpDerive() can tell a fresh clip apart from one
+      // written before this field existed (undefined → legacy, counted as
+      // already-rendered so old history doesn't regress).
+      editApplied: false,
+      // [RENDERED-FORMAT] The format this first cut actually used — compared
+      // against the live-chosen format in live-framing.js's plan() so the
+      // preview knows when the on-disk file no longer matches what's selected.
+      _renderedFormat: (safeCfg && safeCfg.format) || 'face',
     })),
     thumbnail: thumbPath,
     createdAt: new Date().toISOString(),
@@ -16248,8 +16279,8 @@ async function renderClipEdit({ srcFile, srcVideo, clipStart, clipEnd, clipForma
   // rather than being filtered per-entry like normTitles/invTitles are.
   const layerMC = layerManualCaptions(manualCaptions || []);
   {
-    const kp = kinCapParam(cfg);
-    const msg = `[caption-burn] ${kp ? 'animasi=' + kp : 'TANPA caption animasi (cfg.captionKinetic kosong)'} cues=${mergedCueList.length} font=${style?.subtitleFont || '-'}`;
+    const kp = kinCapParam(cfg, style);
+    const msg = `[caption-burn] ${kp ? 'animasi=' + kp : 'TANPA caption animasi'} cues=${mergedCueList.length} font=${style?.subtitleFont || '-'}`;
     console.log('[renderClipEdit]', msg);
     try { onLog && onLog(msg); } catch { /* log only */ }
   }
@@ -16257,7 +16288,7 @@ async function renderClipEdit({ srcFile, srcVideo, clipStart, clipEnd, clipForma
     fs.writeFileSync(assNormalPath, buildAss(
       subIsInverse ? [] : mergedCueList, fsz, style?.subtitleStyle || 'neon_green',
       yP, xP, anm, glw, normTitles, clipFormat || 'face', style?.subtitleFont || '', box2,
-      subIsInverse ? [] : layerMC, kinCapParam(cfg), style?.subtitleTracking));   // [AR-BURN] format-aware PlayRes
+      subIsInverse ? [] : layerMC, kinCapParam(cfg, style), style?.subtitleTracking));   // [AR-BURN] format-aware PlayRes
     writtenAss.push(assNormalPath);
   }
   if (inverseHasContent) {
@@ -16269,7 +16300,7 @@ async function renderClipEdit({ srcFile, srcVideo, clipStart, clipEnd, clipForma
       subIsInverse ? layerMC : [],
       // [SUBTRACT-SPLIT] a Caption animasi template keeps its own lines when
       // Subtract is on (this bucket dropped it and burned plain cues).
-      subIsInverse ? (kinCapParam(cfg)) : '', style?.subtitleTracking));   // [AR-BURN] format-aware PlayRes
+      subIsInverse ? (kinCapParam(cfg, style)) : '', style?.subtitleTracking));   // [AR-BURN] format-aware PlayRes
     writtenAss.push(assInvPath);
   }
   const fdir = assFontsDir();

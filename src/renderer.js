@@ -762,21 +762,10 @@ function renderClipPanel() {
         </div>
         <span class="ap-switch"><input type="checkbox" id="f_smartQ" ${c.smartTrack?'checked':''}><i></i></span>
       </label>
-      <!-- [ASD-MODE-CHOICE] Opt-in only, never a silent default. Only shown
-           when Smart Face Tracking itself is on — this picks its ENGINE, not
-           a standalone feature. Unchecked = 'blendshape' (MediaPipe, the
-           shipped engine); checked = 'motion_vad' (experimental, faster on
-           multi-face clips, skips the MediaPipe landmark pass entirely). -->
-      <label class="ap-toggle-card ap-toggle-sub" for="f_asdModeQ" id="f_asdModeRow" style="${c.smartTrack?'':'display:none'}">
-        <div class="ap-ico">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h7l-1 8 10-12h-7l1-8z"/></svg>
-        </div>
-        <div class="ap-txt">
-          <span class="ap-title">Motion+VAD Engine <span class="ap-badge">EXPERIMENTAL</span></span>
-          <span class="ap-sub">Lebih cepat di klip multi-orang · deteksi berbasis gerak mulut + suara, bukan MediaPipe</span>
-        </div>
-        <span class="ap-switch"><input type="checkbox" id="f_asdModeQ" ${c.trackerAsdMode==='motion_vad'?'checked':''}><i></i></span>
-      </label>
+      <!-- [LANG-NEXT-TO-TRACKING] Moved right beside Face Tracking so the language
+           can be changed from the Clip page itself — it used to only be visible
+           scrolled further down, by which point it already looked "auto-picked"
+           because find-highlight's own earlier choice had already filled it in. -->
       <div class="field ap-lang-field">
         <label>Subtitle language</label>
         <select id="f_subtitleLang">
@@ -805,6 +794,21 @@ function renderClipPanel() {
           ].map(([v,l]) => `<option value="${v}" ${(c.subtitleLang||'auto')===v?'selected':''}>${l}</option>`).join('')}
         </select>
       </div>
+      <!-- [ASD-MODE-CHOICE] Opt-in only, never a silent default. Only shown
+           when Smart Face Tracking itself is on — this picks its ENGINE, not
+           a standalone feature. Unchecked = 'blendshape' (MediaPipe, the
+           shipped engine); checked = 'motion_vad' (experimental, faster on
+           multi-face clips, skips the MediaPipe landmark pass entirely). -->
+      <label class="ap-toggle-card ap-toggle-sub" for="f_asdModeQ" id="f_asdModeRow" style="${c.smartTrack?'':'display:none'}">
+        <div class="ap-ico">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h7l-1 8 10-12h-7l1-8z"/></svg>
+        </div>
+        <div class="ap-txt">
+          <span class="ap-title">Motion+VAD Engine <span class="ap-badge">EXPERIMENTAL</span></span>
+          <span class="ap-sub">Lebih cepat di klip multi-orang · deteksi berbasis gerak mulut + suara, bukan MediaPipe</span>
+        </div>
+        <span class="ap-switch"><input type="checkbox" id="f_asdModeQ" ${c.trackerAsdMode==='motion_vad'?'checked':''}><i></i></span>
+      </label>
     </div>
     <!-- [BURN-FONT] Font + look for the BURNED caption. Every entry is a face
          bundled in assets/fonts whose value was probed with ffmpeg fontselect —
@@ -1053,9 +1057,13 @@ function renderClipPanel() {
       </div>
     </div>
     <div class="field">
-      <label>Format</label>
+      <!-- [RATIO-PER-CLIP] With a clip open this picks THAT clip's own output ratio
+           (clip.outputFormat), so clip 1 can be Blur 9:16 while clip 2 stays Face 9:16.
+           Before any clip exists it sets the batch-wide default new clips are created with. -->
+      <label>Format${(state.clips && state.clips[state.activeClip]) ? ` <span class="ap-sub" style="font-weight:400">— klip ini saja</span>` : ''}</label>
       <div class="chip-grid" id="f_format">
-        ${[['face','Face 9:16'],['blur','Blur BG 9:16'],['square','Square 1:1'],['landscape','Landscape 16:9']].map(([v,t]) => `<button data-v="${v}" class="${c.format===v?'active':''}"><span class="chip-check" aria-hidden="true"></span>${t}</button>`).join('')}
+        ${(() => { const ac = state.clips && state.clips[state.activeClip]; const cur = ac ? (ac.outputFormat || c.format) : c.format;
+          return [['face','Face 9:16'],['blur','Blur BG 9:16'],['square','Square 1:1'],['landscape','Landscape 16:9']].map(([v,t]) => `<button data-v="${v}" class="${cur===v?'active':''}"><span class="chip-check" aria-hidden="true"></span>${t}</button>`).join(''); })()}
       </div>
     </div>
     <div class="field">
@@ -1317,12 +1325,28 @@ function renderClipPanel() {
   });
   bindSegment('f_deadAirLevel', v => { state.cfg.deadAirLevel = v; saveCfg({ deadAirLevel: v }); });
   bindSegment('f_format',       v => {
-    saveCfg({ format: v });
-    // The format the user just picked wins everywhere: a per-clip preset crop shape
-    // (9:16 / 1:1 / 16:9) from an earlier Crop session must not keep an older shape alive.
-    // The crop POSITION (x/y/zoom/keyframes) is kept; only the shape follows the format.
-    (state.clips || []).forEach(cl => { if (cl && cl.cropAspect && cl.cropAspect !== 'free') cl.cropAspect = null; });
-    applyStageAspect(v); renderGallery();
+    // [RATIO-PER-CLIP] With a clip open (reviewing one of the already-cut
+    // clips), Format changes ONLY that clip's own ratio (clip.outputFormat) —
+    // not the whole batch. With no clip open yet (before Find Highlight) it
+    // still sets the batch-wide default new clips are created with.
+    // This was tried once before and reverted: the problem then was that the
+    // LIVE PREVIEW did not actually redraw for a format change sharing the
+    // same aspect ratio (e.g. Face → Blur, both 9:16), so it looked like
+    // nothing happened and the old file's picture just got letterboxed/blurred
+    // at the edges. That is now fixed in live-framing.js (clip._renderedFormat
+    // vs the newly selected format), so the live view updates without needing
+    // an actual re-render — the file on disk only catches up once the user
+    // renders/applies this clip.
+    const ac = state.clips && state.clips[state.activeClip];
+    if (ac) {
+      ac.outputFormat = v;
+      if (ac.cropAspect && (ac.cropAspect !== 'free' || v === 'blur')) ac.cropAspect = null;
+    } else {
+      saveCfg({ format: v });
+      (state.clips || []).forEach(cl => { if (cl && cl.cropAspect && (cl.cropAspect !== 'free' || v === 'blur')) cl.cropAspect = null; });
+    }
+    applyStageAspect(v);   // also calls dashLiveRefresh() internally
+    renderGallery();
   });
   bindSegment('f_resolution',   v => saveCfg({ resolution: v }));
   $('#f_subtitleLang').addEventListener('change', e => saveCfg({ subtitleLang: e.target.value.trim() || 'auto' }));
@@ -1572,7 +1596,7 @@ const FORMAT_AR = { face: '9/16', blur: '9/16', square: '1/1', landscape: '16/9'
 function effectiveFormat(base) {
   const fmt = base || (state.cfg && state.cfg.format) || 'face';
   const c = state.clips && state.clips[state.activeClip];
-  return c ? formatForAspect(c.cropAspect, fmt) : fmt;
+  return c ? formatForAspect(c.cropAspect, c.outputFormat || fmt) : fmt;
 }
 
 // [LIVE-FRAMING] Dashboard preview: shows the clip's CURRENT format + crop from
@@ -1607,7 +1631,7 @@ function dashLiveRefresh() {
       forceClean: (clip) => clip === dashCleanClip,
       onChange: () => { try { dashSyncBurnFlags(); } catch {} },
       getOutput: (clip) => {
-        const format = formatForAspect(clip.cropAspect, state.cfg && state.cfg.format);
+        const format = formatForAspect(clip.cropAspect, clip.outputFormat || (state.cfg && state.cfg.format));
         const [w, h] = (FORMAT_AR[format] || '9/16').split('/').map(Number);
         return { format, ratio: w / h };
       },
@@ -5008,7 +5032,7 @@ function openCropStudio(idx) {
       // backend would try to re-cut master coords against clip-local times.
       srcVideo: fellBackToClipFile ? null : (clip.srcVideo || null),
       clipStart, clipEnd,
-      clipFormat: formatForAspect(aspect, state.cfg.format),
+      clipFormat: formatForAspect(aspect, clip.outputFormat || state.cfg.format),
       clipResolution: state.cfg.resolution,
       cropScale: boxScale,
       cropAspect: aspect,
@@ -5089,6 +5113,12 @@ function openCropStudio(idx) {
         subtitleGlow:     state.cfg.subtitleGlow !== false,
         subtitleBoxColor: state.cfg.subtitleBoxColor || '',
         subtitleCase:     state.cfg.subtitleCase || 'none',
+        // [CAPTION-KINETIC-FRESH] Read live here, same as every other subtitle*
+        // field above — the backend's own `cfg` argument was never guaranteed
+        // fresh (it exists for the sticker-AI fallback, not for style), so a
+        // "Caption animasi" change made AFTER a clip was already cut kept
+        // burning with whatever animation was active at the ORIGINAL cut.
+        captionKinetic:   state.cfg.captionKinetic || '',
         // [EMOJI-STICKER] Carried on all THREE style builders from the start.
         // The audit before this feature found subtitleFont and subtitleCase
         // present in one payload and missing from another, which is how a
@@ -5134,6 +5164,11 @@ function openCropStudio(idx) {
       clip.file = res.file;
       if (res.thumbnail) clip.thumbnail = res.thumbnail;
       if (!wantSubs) clip.rawFile = res.file;
+      // [RENDERED-FORMAT] What format this file ON DISK actually carries now —
+      // compared against the live/selected format in live-framing.js's plan()
+      // so switching e.g. Face→Blur (same 9:16 ratio) is not silently treated
+      // as "the file already matches" just because the aspect ratio didn't change.
+      clip._renderedFormat = payload.clipFormat;
       // [BLUR-CROP] remember which crop this file now carries, so the live preview (a second decode of the master) can stay off
       try { const sg = window.LiveFraming && window.LiveFraming.blurSig ? window.LiveFraming.blurSig(clip) : ''; clip.frameSigFile = sg; if (!wantSubs) clip.frameSigRaw = sg; } catch {}
       // [CROP-OVERRIDES-TRACK] Persist the manual-crop override: now that the
@@ -5217,7 +5252,13 @@ function hpBatchTitle(r, s) {
 }
 function hpDerive(b, cur) {
   const n = b.clips.length;
-  const rendered = b.clips.filter((c) => c.file && !c.previewOnly).length;
+  // [COMPLETE-STATUS] A clip having `file` only means Find Highlight's initial
+  // auto-cut finished — not that the user has Apply'd/Rendered it. editApplied
+  // is stamped by clip-report.js's persistClipPatch, which only ever runs from
+  // a real Caption Editor Apply / Render All / crop bake. Clips from a report
+  // written before this flag existed fall back to the old (looser) check so
+  // older history doesn't regress to "draft forever".
+  const rendered = b.clips.filter((c) => c.file && !c.previewOnly && (c.editApplied || c.editApplied === undefined)).length;
   b.complete = n > 0 && rendered === n;
   b.active = !!cur && !!b.dir && String(b.dir).toLowerCase() === String(cur).toLowerCase();
   b.rendered = rendered;
@@ -5773,7 +5814,7 @@ async function prepareFinalTrack(clip, idx, label) {
   logLine(`▶ Face tracking: ${label}`, 'lime');
   const tr = await window.socl.trackClip({
     clipIndex: idx, srcVideo: clip.srcVideo, clipStart: clip.start, clipEnd: clip.end,
-    format: formatForAspect(clip.cropAspect, state.cfg.format),
+    format: formatForAspect(clip.cropAspect, clip.outputFormat || state.cfg.format),
   }).catch((e) => ({ trackPlan: null, reason: e?.message || String(e) }));
   const out = BatchRender.finalizeTrackOutcome(tr, state.cfg.smartTrack);
   if (out.trackPlan) clip.trackPlan = out.trackPlan;
@@ -7140,16 +7181,25 @@ File akan dihapus dari disk dan diunduh lagi saat dibutuhkan.`)) return;
     const modeF = q('f_clipMode') && q('f_clipMode').closest('.field');
     const countF = q('f_clipCountField'), durF = q('f_clipDurationField'), manualF = q('f_manualWrap');
     const smartC = q('f_smartQ') && q('f_smartQ').closest('label.ap-toggle-card');
+    // [LANG-RES-QUICK] Subtitle language + Resolution, moved up front next to Smart Face
+    // Tracking the same way modeF/countF/durF are — not cloned, so saveCfg()'s existing
+    // change listeners (bound once, in renderClipPanel) keep firing on the SAME <select>/
+    // segment nodes. Moving (not hiding) them is also what makes them disappear from further
+    // down in Clip Options — there is no second copy left behind to hide separately.
+    const langF = q('f_subtitleLang') && q('f_subtitleLang').closest('.field');
+    const resF  = q('f_resolution') && q('f_resolution').closest('.field');
     if (!modeF || !countF || !durF || !smartC) return;
     quick.replaceChildren(); dropPops();
     const row = document.createElement('div');
     row.className = 'sp-quick-row';
-    row.append(modeF, countF, durF, smartC);
+    row.append(modeF, countF, durF, smartC, ...(langF ? [langF] : []), ...(resF ? [resF] : []));
     quick.append(row);
     if (manualF) quick.append(manualF);
     chipify(modeF, (p) => { const a = p.querySelector('#f_clipMode .active'); return (a ? a.textContent.trim() : 'Sumber') + ' ▾'; });
     chipify(countF, (p) => { const i = p.querySelector('#f_clipCountVal'); return (i && i.value ? i.value : '–') + ' klip ▾'; });
     chipify(durF, (p) => { const a = p.querySelector('#f_clipDuration .active'); return (a ? a.textContent.trim() : 'Durasi') + ' ▾'; });
+    if (langF) chipify(langF, (p) => { const o = p.querySelector('#f_subtitleLang'); const t = o && o.selectedOptions[0] ? o.selectedOptions[0].textContent.trim() : 'Bahasa'; return t + ' ▾'; });
+    if (resF)  chipify(resF,  (p) => { const a = p.querySelector('#f_resolution .active'); return (a ? a.textContent.trim() : 'Resolusi') + ' ▾'; });
   };
   document.addEventListener('click', () => closeAll(null));
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeAll(null); });
@@ -7313,12 +7363,45 @@ function syncSelectUI() {
   const n = state.selection.size();
   const countEl = document.getElementById('selCount');
   const renderBtn = document.getElementById('selRenderBtn');
+  const delBtn = document.getElementById('selDelBtn');
   if (countEl) countEl.textContent = n;
   if (renderBtn) {
     renderBtn.disabled = n === 0;
     const verb = state.clips.some(c => c.previewOnly) ? 'Render final' : 'Render terpilih';   // [FAST-MODE]
     renderBtn.textContent = n ? `${verb} (${n})` : verb;
   }
+  if (delBtn) {
+    delBtn.disabled = n === 0;
+    delBtn.textContent = n ? `🗑 Hapus (${n})` : '🗑 Hapus';
+  }
+}
+// [SEL-DELETE] Remove the checked clips from this session: trash the rendered
+// file (if any — a clip can be selected before it has ever been rendered) via
+// the same history.trashClips the History page already uses, then drop it
+// from state.clips in memory so the gallery reflects it immediately.
+async function deleteSelectedClips() {
+  const idx = state.selection.list().slice().sort((a, b) => b - a);   // high → low: splicing low indices first would shift the rest
+  if (!idx.length) return;
+  if (!confirm(`Hapus ${idx.length} klip terpilih? File yang sudah dirender akan dipindah ke Recycle Bin.`)) return;
+  const dir = state.clips.find(c => c && c._dir)?._dir || currentSessionDir();
+  const byDir = new Map();   // a clip can carry its OWN _dir (opened from a different History batch) — group per dir
+  idx.forEach((i) => {
+    const c = state.clips[i];
+    if (!c) return;
+    const d = c._dir || dir;
+    if (!d || !c.file) return;   // never rendered yet — nothing on disk to trash
+    if (!byDir.has(d)) byDir.set(d, []);
+    byDir.get(d).push({ index: c._clipIndexInSession ?? i, file: c._fileEff || c.file || '' });
+  });
+  for (const [d, items] of byDir) {
+    try { await window.socl.history.trashClips(d, items); }
+    catch (e) { console.warn('[select-delete] trashClips', e); toast('Sebagian file gagal dihapus dari disk — klip tetap dibuang dari daftar ini.', 'err'); }
+  }
+  idx.forEach((i) => state.clips.splice(i, 1));
+  state.selection.clear();
+  if (state.activeClip >= idx[idx.length - 1]) state.activeClip = Math.max(0, state.activeClip - idx.filter(i => i <= state.activeClip).length);
+  renderGallery(); syncSelectUI();
+  toast(`${idx.length} klip dihapus.`);
 }
 document.getElementById('selectModeBtn')?.addEventListener('click', () => setSelectMode(!state.selectMode));
 document.getElementById('selDoneBtn')?.addEventListener('click', () => setSelectMode(false));
@@ -7336,6 +7419,7 @@ document.getElementById('selClearBtn')?.addEventListener('click', () => {
   state.selection.clear();
   renderGallery(); syncSelectUI();
 });
+document.getElementById('selDelBtn')?.addEventListener('click', () => { deleteSelectedClips(); });
 document.getElementById('selRenderBtn')?.addEventListener('click', () => {
   const idx = state.selection.list();
   if (!idx.length) return;
@@ -7745,7 +7829,17 @@ const captionStudio = {
   close: document.getElementById('csEditorClose'),
 };
 function isCaptionStudioOpen() { return !captionStudio.root.hidden; }
-function closeCaptionStudio() {
+// [AUTOSAVE-CLOSE] openCaptionEditorInner registers its save routine here
+// while the editor is open, so closeCaptionStudio (the one place every close
+// route — ✕ button, Escape — funnels through) can persist whatever was
+// typed/dragged before tearing the editor down. Edits already live on the
+// in-memory `clip` object as they happen (see per-field `clip.cueWords = …`
+// writes); this just makes sure they also reach disk + flip `editDirty` so
+// the gallery badge and a later app restart both see them, without the user
+// having to remember to click Simpan.
+let ceAutosave = null;
+async function closeCaptionStudio() {
+  if (ceAutosave) { try { await ceAutosave(); } catch (e) { console.warn('[ce-autosave]', e); } ceAutosave = null; }
   captionStudio.body.querySelectorAll('video, audio').forEach((media) => {
     MediaLifecycle.releaseMedia(media);
   });
@@ -7980,7 +8074,7 @@ function openClipReview() {
     const m = catMeta(c);
     // Candidate JPGs keep this review grid lightweight. Opening a clip owns
     // the single long-lived preview decoder; cards never allocate decoders.
-    const ar = FORMAT_AR[formatForAspect(c.cropAspect, state.cfg.format)] || '9/16';
+    const ar = FORMAT_AR[formatForAspect(c.cropAspect, c.outputFormat || state.cfg.format)] || '9/16';
     const media = c.thumbnail
       ? `<img class="hook-thumb" src="${toFileURL(c.thumbnail)}" alt="">`
       : `<div class="hook-thumb hook-thumb--empty"><span>#${i + 1}</span><small>thumbnail tidak tersedia</small></div>`;
@@ -8436,7 +8530,15 @@ function previewApplyClipOpts() {
     const mix = (state.cfg?.subtitleWordsPerChunk === 'auto' || autoChunkKin(state.cfg?.captionKinetic)) && window.KineticTitle?.mixChunks;
     const N = wpcNumR();
     const groups = mix ? kinChunksR(flat) : flat.reduce((a, w, i) => { if (i % N === 0) a.push([]); a[a.length - 1].push(w); return a; }, []);
-    state.cueWords = groups.map((g) => ({ start: g[0].start, end: g[g.length - 1].end, text: g.map((w) => w.text).join(' '), tokens: g.map((w) => (w.style ? { text: w.text, style: w.style } : { text: w.text })) }));
+    const regrouped = groups.map((g) => ({ start: g[0].start, end: g[g.length - 1].end, text: g.map((w) => w.text).join(' '), tokens: g.map((w) => (w.style ? { text: w.text, style: w.style } : { text: w.text })) }));
+    state.cueWords = regrouped;
+    // [CHUNK-EXPORT-SYNC] state.cueWords only drives the live preview overlay —
+    // export (batch render / Caption Editor Apply) burns clip.cueWords, which
+    // this never touched. Picking a Caption animasi preset (its own auto-chunk
+    // grouping) looked right in the preview but exported with whatever chunking
+    // the clip already had from its original cut — commit the regroup back to
+    // the clip itself so export matches what was just previewed.
+    clip.cueWords = regrouped;
   }
   _lastPreviewCue = '';
   try { applyCaptionStyle(); tickCaptionPreview(); } catch {}
@@ -8749,7 +8851,7 @@ async function prepareEditPlate(clip, clipIdx) {
   try {
     const res = await trackRender(window.socl.renderPreview({
       clipIndex: clipIdx, clipFile: clip.rawFile || clip.file, srcVideo: clip.srcVideo,
-      clipStart: clip.start, clipEnd: clip.end, clipFormat: formatForAspect(clip.cropAspect, state.cfg.format),
+      clipStart: clip.start, clipEnd: clip.end, clipFormat: formatForAspect(clip.cropAspect, clip.outputFormat || state.cfg.format),
       clipResolution: state.cfg.resolution, cropX: clip.cropX ?? 50, cropY: clip.cropY ?? 50, cropScale: clip.cropScale,
       cropAspect: clip.cropAspect || null, cropRect: clip.cropRect || null, cueWords: [], titles: [], manualCaptions: [], style: {},
     }));
@@ -9052,7 +9154,6 @@ function openCaptionEditorInner(clipIdx) {
             <button id="ce_redo" class="mini-btn cap-icon-btn" title="Redo — ulangi lagi (Ctrl+Shift+Z / Ctrl+Y)" disabled>↻</button>
             <button id="ce_preview" class="ghost-btn" title="Preview export renders the real result (fast 480p proxy) so you can play it back before committing. Apply creates the full-quality version and replaces this clip in the Detected Clips gallery.">▷ Preview</button>
             <button id="ce_reveal" class="ghost-btn">Finder</button>
-            <button id="ce_render" class="primary-btn" title="Apply the current styling to this clip. The rendered file replaces the clip in the gallery — batch re-render from there when you're done editing.">✓ Apply</button>
           </div>
         </div>
         <div id="ce_status" style="font-size:11px;color:var(--lime);min-height:14px"></div>
@@ -9180,7 +9281,7 @@ function openCaptionEditorInner(clipIdx) {
   try { new ResizeObserver(() => { fitStage(); applyCE(); try { tickTitleLayer(); } catch {} }).observe(stage.parentElement); } catch {}
   // [AR-FIT] The stage aspect MUST follow the OUTPUT format the burn targets —
   // NOT the loaded <video>'s pixel ratio. buildCePayload sends
-  // formatForAspect(clip.cropAspect, state.cfg.format) to the pipeline, whose
+  // formatForAspect(clip.cropAspect, clip.outputFormat || state.cfg.format) to the pipeline, whose
   // assPlayRes() sets the ASS PlayRes (portrait 1080×1920 / landscape 1920×1080 /
   // square 1080×1080). EVERY caption measurement (applyCE font px, bake ax/ay,
   // drag dx/dy) is taken against the stage HEIGHT, so preview↔burn parity holds
@@ -9190,7 +9291,7 @@ function openCaptionEditorInner(clipIdx) {
   // clip whose cropAspect was changed after a render) — snapping the stage to it
   // scattered the burn wide vs the compact preview. Use the exact same formula as
   // the burn so the stage and the output frame always agree.
-  const outFmt = formatForAspect(clip.cropAspect, (state.cfg && state.cfg.format) || 'face');
+  const outFmt = formatForAspect(clip.cropAspect, clip.outputFormat || (state.cfg && state.cfg.format) || 'face');
   setStageAspect(FMT_AR[outFmt] || 9/16);
   // [AR-FIT] The very first fitStage() (just above, via setStageAspect) reads
   // stage.parentElement's clientHeight synchronously right after the editor's
@@ -9535,7 +9636,7 @@ function openCaptionEditorInner(clipIdx) {
         getClip: () => clip,
         enabled: () => !proxyMode,
         getOutput: (c) => {
-          const format = formatForAspect(c.cropAspect, state.cfg.format);
+          const format = formatForAspect(c.cropAspect, c.outputFormat || state.cfg.format);
           return { format, ratio: FMT_AR[format] || 9 / 16 };
         },
         toURL: (p) => (p ? toFileURL(p) : ''),
@@ -11549,7 +11650,7 @@ function openCaptionEditorInner(clipIdx) {
       // [SPLIT-BAKED] srcVideo + clipFormat come from renderSourceFor so a
       // baked Split Screen clip burns ONTO its composite instead of being
       // re-cut from the pre-split master. See render-source.js.
-      ...renderSourceFor(clip, formatForAspect(clip.cropAspect, state.cfg.format)),
+      ...renderSourceFor(clip, formatForAspect(clip.cropAspect, clip.outputFormat || state.cfg.format)),
       clipStart:      clip.start,
       clipEnd:        clip.end,
       clipResolution: state.cfg.resolution,
@@ -11592,6 +11693,7 @@ function openCaptionEditorInner(clipIdx) {
         subtitleGlow:     state.cfg.subtitleGlow !== false,
         subtitleBoxColor: state.cfg.subtitleBoxColor || '',
         subtitleCase:     state.cfg.subtitleCase || 'none',   // [CASE-V1]
+        captionKinetic:   state.cfg.captionKinetic || '',   // [CAPTION-KINETIC-FRESH]
         // [EMOJI-STICKER] Carried on all THREE style builders from the start.
         // The audit before this feature found subtitleFont and subtitleCase
         // present in one payload and missing from another, which is how a
@@ -11647,134 +11749,49 @@ function openCaptionEditorInner(clipIdx) {
     }
   });
 
-  // Render-with-edits → new file in the same session, raw preserved
-  document.getElementById('ce_render').addEventListener('click', async () => {
+  // [APPLY-MERGE] Apply used to burn a full render of THIS clip immediately
+  // (ffmpeg pass right here in the editor). That is no longer needed:
+  // batchRenderClips (Render all) already builds its own full render
+  // payload from clip.rawFile using whatever style/cueWords/titles/
+  // watermark are current on the clip at export time — it does not read
+  // anything Apply used to bake. So this now only saves the edits (the
+  // branch that previewOnly clips already used), and the real burn happens
+  // once, at export, for every clip. See [FAST-MODE] above for why that
+  // save-only path already existed.
+  // [AUTOSAVE-CLOSE] Also registered as ceAutosave so closing the editor
+  // (✕ / Escape) saves without the user needing to click anything — edits
+  // already live on `clip` as they're made; this is only what reaches disk
+  // and flips editDirty for the gallery badge. A toast here would be noise
+  // on every close, so silentToast controls whether one is shown.
+  let ceSaving = false;
+  async function ceSaveEdits(silentToast) {
+    if (ceSaving) return;
+    ceSaving = true;
     const btn = document.getElementById('ce_render');
     const stat = document.getElementById('ce_status');
-    if (btn.disabled) return;
-    // [FAST-MODE] A preview's Apply only saves the edits: tracking and every
-    // burn wait for Render final, so editing stays light.
-    if (clip.previewOnly) {
-      btn.disabled = true;
-      try {
-        bakeCueWordOffsets();
-        ensureCueWords(clip, state.cfg?.subtitleWordsPerChunk);
-        const saved = await window.socl.saveClipEdits({
-          outputFile: clip.file, clipIndex: clipIdx,
-          edits: { cueWords: clip.cueWords, titles: clip.titles, manualCaptions: clip.manualCaptions, timeline: clip.timeline, broll: clip.broll, watermarkOverride: clip.watermarkOverride },
-        });
-        if (saved?.error) throw new Error(saved.error);
-        clip.editDirty = true; clip._applyEditSeen = false;
-        state.batchBarDismissed = false;
-        stat.textContent = '✓ Tersimpan — diproses saat Render final.';
-        toast('✓ Tersimpan — diproses saat Render final');
-        try { renderGallery(); } catch {}
-      } catch (e) {
-        stat.textContent = `✗ ${e.message || e}`;
-        toast(`Apply failed: ${e.message || e}`, 'err');
-      } finally {
-        btn.disabled = false;
-      }
-      return;
-    }
-    btn.disabled = true; btn.textContent = 'Applying…';
-    // Live Cancel button — clicking it kills the ffmpeg child so a hung render
-    // (e.g. ffmpeg.exe stuck on Windows) can be aborted without restarting the app.
-    stat.innerHTML = `ffmpeg baking styling into clip… <b id="ce_pct">0%</b> <button id="ce_cancel" class="ghost-btn" style="margin-left:8px;padding:2px 10px;font-size:11px">Cancel</button>`;
-    // [RENDER-PROGRESS] live percent from ffmpeg for THIS clip's Apply
-    const offCeProg = window.socl.onRenderProgress?.((d) => {
-      if (!d || d.preview || d.clipIndex !== clipIdx) return;
-      const el = document.getElementById('ce_pct'); if (el) el.textContent = `${d.pct}%`;
-      btn.textContent = `Applying… ${d.pct}%`;
-    }) || null;
-    const cancelBtn = document.getElementById('ce_cancel');
-    if (cancelBtn) cancelBtn.addEventListener('click', () => {
-      try { window.socl.cancel(); } catch {}
-      cancelBtn.disabled = true; cancelBtn.textContent = 'Cancelling…';
-    });
+    if (btn) btn.disabled = true;
     try {
-      // [WORD-OFFSETS] bake tok.ax/ay for rise/drop cues before the payload snapshot
       bakeCueWordOffsets();
-      let res;
-      try {
-        res = await trackRender(window.socl.renderEdit(buildCePayload()));
-      }
-      finally { try { offCeProg?.(); } catch {} }
-      { const out = BatchRender.interpretRenderResult(res); if (!out.ok) throw new Error(out.error); }
-      // [AI-STICKER-CACHE] Same persistence as Preview above.
-      if (res.aiStickerCache) clip.aiStickerCache = res.aiStickerCache;
-      // [EXPORT-PATH] The render succeeded; a failed copy to the user's export
-      // folder must be visible (it used to be swallowed entirely) without
-      // failing the Apply.
-      if (res && res.exportWarning) toast(res.exportWarning, 'err');
-      // [RAW-SRC] Full render burns captions/titles into the output pixels, just
-      // like the preview proxy — so treat playback the same way: stay in
-      // proxyMode (this also hides the title layer, via tickTitleLayer's own
-      // proxyMode check) and hide the live subtitle overlay, otherwise the
-      // editor draws a second (live) caption pass on top of the burned one.
-      // exitProxy() (below) is what takes the editor back out of this state,
-      // and it restores clip.rawFile rather than clip.file so the next live
-      // edit isn't painted over already-burned pixels either.
-      proxyMode = true;
-      ov.style.visibility = 'hidden';
-      stat.innerHTML = `✓ Applied to gallery: <b>${res.fileName}</b>`;
-      toast(`✓ Applied: ${res.fileName}`);
-      // Replace this clip's playable file with the new one so the editor reflects it
-      // AND so the Detected Clips gallery card shows the newly-styled version
-      // (renderGallery reads clip.file → <video src="file://…">).
-      clip.file = res.file;
-      clip._gen = state.styleGen || 0;   // [EXPORT] Apply baked the current style
-      if (res.thumbnail) clip.thumbnail = res.thumbnail;
-      // Editor Apply bakes captions into the file when there ARE captions
-      // to bake. If cueWords was empty (rare, but happens for imports with
-      // no transcript that even ensureCueWords couldn't rebuild), the
-      // renderClipEdit pipeline returns a caption-less file — marking
-      // subsBurned=true unconditionally would then hide the JS overlay in
-      // the main preview for a clip that has neither burned nor overlaid
-      // subs. Anchor on the actual burn condition instead.
-      clip.subsBurned = Array.isArray(clip.cueWords) && clip.cueWords.length > 0;
-      clip.fxBurned = !!(state.cfg && state.cfg.videoFx);
-      // [TITLE-DOUBLE] Same anchor-on-the-actual-burn-condition reasoning as
-      // subsBurned above — renderClipEdit only burns titles that were passed
-      // in buildCePayload's `titles`, which is exactly clip.titles here.
-      clip.titlesBurned = exportTitles(clip).length > 0;   // [HOOK-EXPORT]
-      // [WM-DOUBLE] renderClipEdit burns buildCePayload's `watermark`, which
-      // was currentWatermark(clip) at click time — recomputing it now still
-      // matches unless settings changed mid-render (same narrow staleness
-      // window editDirty already accepts elsewhere).
-      clip.watermarkBurnedSnapshot = JSON.stringify(currentWatermark(clip));
-      // Flag this clip as edited so the gallery batch-bar surfaces the
-      // "N edit di Caption Editor · re-render pakai styling terbaru?" prompt.
-      clip.editDirty = true; clip._applyEditSeen = true;   // [EXPORT] Apply itself baked the current edits: no second render needed
+      ensureCueWords(clip, state.cfg?.subtitleWordsPerChunk);
+      const saved = await window.socl.saveClipEdits({
+        outputFile: clip.file, clipIndex: clipIdx,
+        edits: { cueWords: clip.cueWords, titles: clip.titles, manualCaptions: clip.manualCaptions, timeline: clip.timeline, broll: clip.broll, watermarkOverride: clip.watermarkOverride },
+      });
+      if (saved?.error) throw new Error(saved.error);
+      clip.editDirty = true; clip._applyEditSeen = false;
       state.batchBarDismissed = false;
-      if (state.selectMode) setSelectMode(false);
-      vid.src = `${toFileURL(res.file)}?t=${Date.now()}`;
-      vid.load(); vid.play().catch(() => {});
-      // Refresh the gallery card so the thumbnail/video reflects the applied
-      // styling immediately — no need to close the editor.
+      if (stat) stat.textContent = '✓ Tersimpan — diproses saat export.';
+      if (!silentToast) toast('✓ Tersimpan — diproses saat export');
       try { renderGallery(); } catch {}
-      // [APPLY-RESYNC] The dashboard preview (els.preview) is a DIFFERENT
-      // <video> from the editor's, and its caption state lives in
-      // state.previewSubsBurned / state.cueWords — both of which are ONLY ever
-      // written by loadPreview(). Apply rewrites clip.file to a freshly BURNED
-      // file and flips clip.subsBurned, but without re-running loadPreview the
-      // dashboard keeps the pre-edit src AND keeps drawing the live JS caption
-      // overlay (previewSubsBurned still false) — so the moment its src does
-      // catch up, burned pixels and the live overlay stack: the "subtitle
-      // double / tidak auto-update" report. Closing the editor doesn't fix it
-      // either; the close handlers only tear down the editor's own rAF.
-      // openCaptionEditor is always preceded by loadPreview(idx) with the same
-      // index, so clipIdx === state.activeClip holds here and this re-syncs
-      // exactly the clip that was edited. autoplay:false so re-syncing behind
-      // the open editor never starts a second soundtrack.
-      try { loadPreview(clipIdx, { autoplay: false }); } catch (e) { console.error('[apply] preview resync', e); }
     } catch (e) {
-      stat.textContent = `✗ ${e.message || e}`;
-      toast(`Apply failed: ${e.message || e}`, 'err');
+      if (stat) stat.textContent = `✗ ${e.message || e}`;
+      toast(`Simpan gagal: ${e.message || e}`, 'err');
     } finally {
-      btn.disabled = false; btn.textContent = '✓ Apply';
+      ceSaving = false;
+      if (btn) btn.disabled = false;
     }
-  });
+  }
+  ceAutosave = () => ceSaveEdits(true);
 
   // ── [MOMO-TL] Cue timeline ────────────────────────────────
   const tlScroll = document.getElementById('tl_scroll');
@@ -12616,15 +12633,22 @@ async function batchRenderClips(indices, hooks = {}) {
   // [BATCH-CANCEL] Cancel and Log are the SAME status-bar controls a pipeline
   // run uses, but a batch is a plain JS for-loop over renderEdit() calls with
   // no cancellation hook of its own — Cancel used to check only `state.running`
-  // (the pipeline flag) and silently do nothing during a batch. Between-clip
-  // cancellation is the honest scope here: a single renderEdit() call is one
-  // ffmpeg invocation with no cancel plumbing threaded through it, so this
-  // stops the batch from STARTING its next clip rather than killing one
-  // mid-encode. `cancelled` is read at the top of the loop below.
+  // (the pipeline flag) and silently do nothing during a batch.
+  // [BATCH-CANCEL-KILL] This used to ONLY stop the batch from starting its
+  // NEXT clip, leaving whichever clip(s) were already mid-encode to run to
+  // completion — on a long/4K clip that could be minutes, which read as
+  // "Cancel does nothing". But pipeline-inverse-v1.js's cancelPipeline()
+  // already kills every ffmpeg child in activeChildren, and renderEdit's own
+  // ffmpeg children are added to that SAME set (not a pipeline-only set) — so
+  // window.socl.cancel() (the same call the single-clip Apply Cancel button
+  // already uses) genuinely kills the clip(s) rendering right now, not just
+  // future ones. The killed clip resolves as a normal failed-clip outcome,
+  // same as any other render error — runWithConcurrency already handles that.
   let cancelled = false;
   batchCancelRequest = () => {
     cancelled = true;
-    toast('Membatalkan setelah klip yang sedang jalan selesai…');
+    try { window.socl.cancel(); } catch {}
+    toast('Membatalkan — menghentikan klip yang sedang di-render…');
   };
   pipeCancelBtn = document.getElementById('pipeCancel');
   if (pipeCancelBtn) { pipeCancelBtn.hidden = false; pipeCancelBtn.disabled = false; pipeCancelBtn.textContent = 'Cancel'; }
@@ -12710,6 +12734,7 @@ async function batchRenderClips(indices, hooks = {}) {
     subtitleGlow:     state.cfg.subtitleGlow !== false,
     subtitleBoxColor: state.cfg.subtitleBoxColor || '',
     subtitleCase:     state.cfg.subtitleCase || 'none',   // [CASE-V1]
+    captionKinetic:   state.cfg.captionKinetic || '',   // [CAPTION-KINETIC-FRESH]
     // [EMOJI-STICKER] Carried on all THREE style builders from the start.
     // The audit before this feature found subtitleFont and subtitleCase
     // present in one payload and missing from another, which is how a
@@ -12787,7 +12812,7 @@ async function batchRenderClips(indices, hooks = {}) {
       clipFile:       clip.rawFile || clip.file || clip.srcVideo,
       // [SPLIT-BAKED] Same rule as buildCePayload — a batch must not silently
       // discard a split that the Caption Editor now preserves.
-      ...renderSourceFor(clip, formatForAspect(clip.cropAspect, state.cfg.format)),
+      ...renderSourceFor(clip, formatForAspect(clip.cropAspect, clip.outputFormat || state.cfg.format)),
       clipStart:      clip.start,
       clipEnd:        clip.end,
       clipResolution: state.cfg.resolution,
@@ -12831,6 +12856,7 @@ async function batchRenderClips(indices, hooks = {}) {
     // pre-render file, so a batch that genuinely succeeded still looked like
     // nothing had happened.
     clip.file       = out.file;
+    clip._renderedFormat = formatForAspect(clip.cropAspect, clip.outputFormat || state.cfg.format);   // [RENDERED-FORMAT]
     if (out.thumbnail) clip.thumbnail = out.thumbnail;
     // [RENDER-BURN-OFF] Same condition as the cueWords sent above: with Burn
     // subtitle OFF nothing was burned, so the flag must not claim it was.
@@ -13711,6 +13737,7 @@ function openGamingSplitStudio(idx) {
       { const out = BatchRender.interpretRenderResult(res); if (!out.ok) throw new Error(out.error); }
       if (res?.file) {
         clip.file = res.file;
+        clip._renderedFormat = payload.clipFormat;   // [RENDERED-FORMAT]
         // [SPLIT-RAWFILE] This used to keep the PRE-split plate as rawFile
         // (`if (!clip.rawFile) clip.rawFile = cleanSrc`), while the persisted
         // apply-crop patch and Crop Studio's own apply both set rawFile to the
@@ -14220,7 +14247,7 @@ function telegramSetupDialog() {
   }
   function paintCurrent() {
     const c = clips()[cur]; const st = statusOf(c);
-    const fmt = c ? formatForAspect(c.cropAspect, state.cfg.format) : state.cfg.format;
+    const fmt = c ? formatForAspect(c.cropAspect, c.outputFormat || state.cfg.format) : state.cfg.format;
     const t = $('#expTitle'); if (t && document.activeElement !== t) t.value = (c && c.title) || '';
     $('#expFmt').textContent = FMT_LABEL[fmt] || fmt || '—';
     $('#expDur').textContent = c ? mmss(dur(c)) : '—';
