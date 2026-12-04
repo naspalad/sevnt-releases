@@ -60,7 +60,7 @@ jobs:
 
       - run: npm ci
 
-      - run: npm run ${{ matrix.script }}
+      - run: npm run ${{ matrix.script }} -- --publish=never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
 
