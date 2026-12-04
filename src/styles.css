@@ -3355,6 +3355,41 @@ select option,select optgroup{background-color:var(--bg);color:var(--ink)}
 .choice-btns{display:flex;flex-direction:column;gap:8px}
 .choice-btns button{width:100%;justify-content:center}
 
+/* [UPDATE-NOTIFY] In-app update banner + modal — matches the app's iOS-style
+   glass look (topbar/.glass: blur-lg + saturate, red accent, soft shadow)
+   instead of .choice-box's flat solid dialog. */
+.update-sheet{
+  background: rgba(20,20,23,.78);
+  backdrop-filter: var(--blur-lg);
+  -webkit-backdrop-filter: var(--blur-lg);
+  border: 1px solid var(--b2, rgba(255,255,255,.12));
+  border-radius: var(--r-xl, 20px);
+  box-shadow: var(--shadow-lg, 0 20px 60px rgba(0,0,0,.7)),
+    0 1px 0 rgba(255,255,255,.1) inset;
+}
+.update-size{color:var(--ink-dim,#bbb);margin-bottom:4px}
+.update-notes{max-height:220px;overflow-y:auto;white-space:pre-wrap;font-size:12.5px;line-height:1.5;color:var(--muted,#999);background:rgba(0,0,0,.25);border:1px solid var(--b2,rgba(255,255,255,.1));border-radius:var(--r-sm,10px);padding:10px 12px;margin-top:8px}
+.update-progwrap{margin-top:12px}
+.update-progbar{height:7px;border-radius:var(--r-pill,999px);background:rgba(255,255,255,.08);overflow:hidden}
+.update-progfill{height:100%;width:0%;background:var(--lime);box-shadow:0 0 12px var(--lime-glow, rgba(232,25,44,.5));transition:width .2s ease}
+.update-err{color:#ff6a6a;font-size:12px;margin-top:8px;min-height:14px}
+
+.update-toast{
+  position:fixed;left:50%;top:16px;transform:translateX(-50%);z-index:9999;
+  display:flex;align-items:center;gap:10px;
+  padding:10px 14px;font-size:13px;color:var(--ink,#fff);
+  background: rgba(20,20,23,.78);
+  backdrop-filter: var(--blur-lg);
+  -webkit-backdrop-filter: var(--blur-lg);
+  border: 1px solid var(--lime);
+  border-radius: var(--r-pill, 999px);
+  box-shadow: var(--shadow-md, 0 8px 24px rgba(0,0,0,.5)),
+    0 1px 0 rgba(255,255,255,.12) inset;
+  animation: fadeIn .22s var(--ease-out, ease);
+}
+.update-toast-btn{padding:4px 14px;font-size:12px;border-radius:var(--r-pill,999px)}
+.update-toast-close{padding:4px 8px;font-size:12px;border-radius:var(--r-pill,999px)}
+
 /* ─── SEVNT Mobile Companion ─────────────────────────────────────────────── */
 .rail-badge{position:absolute;top:4px;right:4px;width:8px;height:8px;border-radius:50%;background:var(--lime,#b4f);font-size:0}
 .mobile-panel{padding:4px 0}

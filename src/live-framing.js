@@ -87,10 +87,18 @@
         const editor = ((opts && opts.kind) || 'dashboard') === 'editor';
         const stamp = editor ? clip.frameSigRaw : clip.frameSigFile;
         const baked = editor ? (stamp === sig && !clip.editPlate) : (stamp === sig || (stamp === undefined && !clip.previewOnly));
-        if (!mismatch && !formatChanged && !clip.framePending && baked) return off('file-matches');
+        // [BLUR-FORCECLEAN] This branch used to ignore opts.forceClean — the
+        // signal dashStyleEdited() sets when a caption/font/preset edit lands
+        // on an already-burned clip (see the non-blur path a few lines down,
+        // which already checks it). Without it, picking a different Caption
+        // animasi preset or font in Clip Options on a Blur-format clip never
+        // switched to the clean master: the "file already matches" shortcut
+        // fired regardless, so the live overlay kept drawing over the OLD
+        // burned pixels and the change looked like it did nothing.
+        if (!mismatch && !formatChanged && !clip.framePending && baked && !(opts && opts.forceClean)) return off('file-matches');
         return { use: true, mode: 'blur', start, x: 0.5, y: 0.5, scale: 1, kf, bc };
       }
-      if (!mismatch && !formatChanged) return off('file-matches');
+      if (!mismatch && !formatChanged && !(opts && opts.forceClean)) return off('file-matches');
       return { use: true, mode: 'blur', start, x: 0.5, y: 0.5, scale: 1, kf: [] };
     }
     if (clip.splitCrop || clip.splitPending) return off('split');        // composite of two boxes
@@ -112,7 +120,13 @@
       // It is only re-framed live when the picture is the wrong shape or a new crop is still being baked.
       const burned = clip.subsBurned || clip.titlesBurned || clip.fxBurned || clip.watermarkBurnedSnapshot;
       if (burned && !mismatch && !formatChanged && !clip.framePending && !(opts && opts.forceClean)) return off('burned');
-      if (!clip.previewOnly && timelineEdits(clip)) return off('non-linear');
+      // [NONLINEAR-FORCECLEAN] This used to block the live layer unconditionally
+      // for any clip stitched from cuts/teaser (basically every Find Highlight
+      // clip), even when forceClean asked for the clean master because a preset/
+      // font/ratio change needs to show. That left the Dashboard permanently
+      // stuck on the old burned/square file for every ordinary clip — the
+      // `burned` check right above already exempts forceClean; this one must too.
+      if (!clip.previewOnly && timelineEdits(clip) && !(opts && opts.forceClean)) return off('non-linear');
     }
     // Smart face tracking is baked into the Dashboard's rendered file, but the Editor plays the clean
     // plate (centred). Re-create the tracked camera path live so both show the same face position.
@@ -385,11 +399,16 @@
       if (!alive()) return;
       const clip = cfg.getClip();
       const enabled = !cfg.enabled || cfg.enabled();
-      if (!clip || !enabled || !main.currentSrc || main.hidden) { stopTick(); hide(); return; }
+      if (!clip || !enabled || !main.currentSrc || main.hidden) {
+        if (cfg.kind === 'dashboard') try { console.warn('[live-debug] bail: no-clip/disabled', { hasClip: !!clip, enabled, hasSrc: !!main.currentSrc, hidden: main.hidden }); } catch {}
+        stopTick(); hide(); return;
+      }
       const out = cfg.getOutput(clip);
       const mainRatio = main.videoWidth > 0 && main.videoHeight > 0 ? main.videoWidth / main.videoHeight : 0;
-      const p = plan(clip, out, { kind: cfg.kind, mainRatio, forceClean: !!(cfg.forceClean && cfg.forceClean(clip)) });
+      const forceClean = !!(cfg.forceClean && cfg.forceClean(clip));
+      const p = plan(clip, out, { kind: cfg.kind, mainRatio, forceClean });
       if (!p.use) {
+        if (cfg.kind === 'dashboard') try { console.warn('[live-debug] bail: plan.why=' + p.why, { out, mainRatio, forceClean }); } catch {}
         stopTick();
         const shaped = mainRatio > 0 && Math.abs(mainRatio - out.ratio) / out.ratio > 0.03;
         hide(shaped && p.why === 'no-source' ? 'Video sumber tidak ada — preview memakai file klip lama' : '');
@@ -397,7 +416,10 @@
       }
       const next = cfg.toURL(clip.srcVideo);
       // The page already plays the master itself (clip file missing): nothing to layer.
-      if (!next || next === failedUrl || sameFile(main.currentSrc, next)) { stopTick(); hide(next && next === failedUrl ? 'Video sumber tidak bisa diputar — preview memakai file klip lama' : ''); return; }
+      if (!next || next === failedUrl || sameFile(main.currentSrc, next)) {
+        if (cfg.kind === 'dashboard') try { console.warn('[live-debug] bail: samefile/no-next', { next, mainCurrentSrc: main.currentSrc, failedUrl }); } catch {}
+        stopTick(); hide(next && next === failedUrl ? 'Video sumber tidak bisa diputar — preview memakai file klip lama' : ''); return;
+      }
       current = p;
       if (url !== next) {
         url = next;

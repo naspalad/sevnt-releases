@@ -171,6 +171,10 @@ require('./src/sevnt-history-ipc');
 // â•â• 3d. Settings > Disk Usage (measure + remove re-downloadable data) â•â•â•â•â•â•
 require('./src/sevnt-diskusage-ipc');
 
+// In-app auto-update — own channel names, see src/sevnt-auto-update.js header
+// for why this never touches SOCL's 'check-update'/'open-download-page'.
+require('./src/sevnt-auto-update');
+
 // â•â• 4. Register Mobile Companion IPC handlers â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 const { registerMobileIpc, setMainWindow } = require('./src/sevnt-mobile-ipc');
 registerMobileIpc();

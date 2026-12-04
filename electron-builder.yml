@@ -56,4 +56,11 @@ mac:
   entitlements: build/entitlements.mac.plist
   entitlementsInherit: build/entitlements.mac.plist
   artifactName: SEVNT-Studio-${version}-${arch}.${ext}
-publish: null          # nothing is uploaded; publishing needs an explicit decision
+publish:
+  # In-app auto-update reads latest.yml from this feed (electron-updater).
+  # `npm run build:win` still only builds — nothing is uploaded unless you
+  # also pass `--publish always` (or set CSC/GH_TOKEN env for CI); this
+  # block only tells electron-updater WHERE to look at runtime.
+  provider: github
+  owner: naspalad
+  repo: sevnt-releases

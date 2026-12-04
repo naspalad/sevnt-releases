@@ -168,6 +168,14 @@ contextBridge.exposeInMainWorld('socl', {
     onProgress: (cb) => { const h = (_e, d) => cb(d); ipcRenderer.on('engines-progress', h); return () => ipcRenderer.removeListener('engines-progress', h); },
   },
 
+  // ── In-app auto-update (own channels, see src/sevnt-auto-update.js) ────────
+  autoUpdate: {
+    check:      () => ipcRenderer.invoke('sevnt:autoUpdate:check'),
+    download:   () => ipcRenderer.invoke('sevnt:autoUpdate:download'),
+    install:    () => ipcRenderer.invoke('sevnt:autoUpdate:install'),
+    onProgress: (cb) => { const h = (_e, d) => cb(d); ipcRenderer.on('sevnt:autoUpdate:progress', h); return () => ipcRenderer.removeListener('sevnt:autoUpdate:progress', h); },
+  },
+
   // ── Tracker ─────────────────────────────────────────────────────────────────
   tracker: {
     isInstalled: () => ipcRenderer.invoke('tracker:isInstalled'),

@@ -270,6 +270,94 @@ function toast(msg, kind = '') {
   toastTimer = setTimeout(() => { els.toast.className = 'toast'; }, 3800);
 }
 
+// ─── In-app update notification (banner + modal) ──────────
+// [UPDATE-NOTIFY] Separate from the Settings → About "Cek update" button
+// (which stays as-is): this listens for the SAME 'sevnt:autoUpdate:progress'
+// channel's 'available' phase, fired either by that button's own check or by
+// sevnt-auto-update.js's silent startup check (src/sevnt-auto-update.js), so
+// a new version surfaces without the user ever opening Settings. Registered
+// once, globally, independent of any panel being open.
+(function setupAutoUpdateNotify() {
+  if (!window.socl || !window.socl.autoUpdate) return;
+  let bannerEl = null;
+  function sizeStr(bytes) {
+    if (!bytes) return '';
+    const mb = bytes / (1024 * 1024);
+    return mb >= 1024 ? `${(mb / 1024).toFixed(2)} GB` : `${mb.toFixed(1)} MB`;
+  }
+  function openUpdateModal(info) {
+    if (bannerEl) { bannerEl.remove(); bannerEl = null; }
+    const wrap = document.createElement('div');
+    wrap.className = 'choice-dlg update-dlg';
+    const sizeTxt = info.size ? sizeStr(info.size) : 'tidak diketahui';
+    const notesHtml = info.releaseNotes
+      ? `<div class="update-notes">${esc(info.releaseNotes)}</div>`
+      : '';
+    wrap.innerHTML = `<div class="choice-box update-sheet" role="dialog" aria-modal="true">
+      <div class="choice-title">🚀 Update v${esc(info.version || '')} tersedia</div>
+      <div class="choice-body">
+        <div class="update-size">Ukuran unduhan: <b>${esc(sizeTxt)}</b></div>
+        ${notesHtml}
+        <div id="upd_progWrap" class="update-progwrap" hidden>
+          <div class="update-progbar"><div id="upd_progFill" class="update-progfill"></div></div>
+        </div>
+        <div id="upd_errMsg" class="update-err"></div>
+      </div>
+      <div class="choice-btns">
+        <button type="button" class="primary-btn" id="upd_mainBtn">Unduh &amp; pasang</button>
+        <button type="button" class="ghost-btn" id="upd_laterBtn">Nanti saja</button>
+      </div>
+    </div>`;
+    document.body.appendChild(wrap);
+    const mainBtn   = wrap.querySelector('#upd_mainBtn');
+    const laterBtn  = wrap.querySelector('#upd_laterBtn');
+    const progWrap  = wrap.querySelector('#upd_progWrap');
+    const progFill  = wrap.querySelector('#upd_progFill');
+    const errMsg    = wrap.querySelector('#upd_errMsg');
+    const offProg = window.socl.autoUpdate.onProgress((p) => {
+      if (p.phase === 'downloading') {
+        progWrap.hidden = false;
+        progFill.style.width = Math.round(p.percent || 0) + '%';
+        mainBtn.textContent = `Mengunduh… ${Math.round(p.percent || 0)}%`;
+      } else if (p.phase === 'downloaded') {
+        mainBtn.disabled = false;
+        mainBtn.textContent = 'Pasang & mulai ulang';
+        mainBtn.onclick = () => { mainBtn.disabled = true; mainBtn.textContent = 'Memasang…'; window.socl.autoUpdate.install(); };
+      } else if (p.phase === 'error') {
+        mainBtn.disabled = false;
+        mainBtn.textContent = 'Coba lagi';
+        errMsg.textContent = 'Gagal: ' + (p.error || 'tidak diketahui');
+      }
+    });
+    const close = () => { try { offProg(); } catch {} wrap.remove(); };
+    laterBtn.onclick = close;
+    wrap.addEventListener('click', (e) => { if (e.target === wrap) close(); });
+    mainBtn.onclick = async () => {
+      mainBtn.disabled = true;
+      mainBtn.textContent = 'Mengunduh…';
+      errMsg.textContent = '';
+      const d = await window.socl.autoUpdate.download();
+      if (!d.ok) { mainBtn.disabled = false; mainBtn.textContent = 'Coba lagi'; errMsg.textContent = 'Gagal: ' + (d.error || 'tidak diketahui'); }
+    };
+  }
+  function showBanner(info) {
+    if (bannerEl) bannerEl.remove();
+    bannerEl = document.createElement('div');
+    bannerEl.className = 'update-toast';
+    bannerEl.innerHTML = `<span>🚀 Versi baru <b>v${esc(info.version || '')}</b> tersedia${info.size ? ` · ${esc(sizeStr(info.size))}` : ''}</span>`;
+    const btn = document.createElement('button');
+    btn.type = 'button'; btn.className = 'primary-btn update-toast-btn'; btn.textContent = 'Lihat';
+    btn.onclick = () => openUpdateModal(info);
+    const close = document.createElement('button');
+    close.type = 'button'; close.className = 'ghost-btn update-toast-close'; close.textContent = '✕';
+    close.onclick = () => { bannerEl?.remove(); bannerEl = null; };
+    bannerEl.appendChild(btn);
+    bannerEl.appendChild(close);
+    document.body.appendChild(bannerEl);
+  }
+  window.socl.autoUpdate.onProgress((d) => { if (d && d.phase === 'available') showBanner(d); });
+})();
+
 // ─── Pipeline strip: minimalist step cards ───────────────
 // state.stepDetail[stepName] holds the freshest subtitle text (e.g. "18k words · id").
 state.stepDetail = {};
@@ -1345,6 +1433,18 @@ function renderClipPanel() {
       saveCfg({ format: v });
       (state.clips || []).forEach(cl => { if (cl && cl.cropAspect && (cl.cropAspect !== 'free' || v === 'blur')) cl.cropAspect = null; });
     }
+    // [RATIO-DEBUG] Temporary — one line in the on-screen log every time Format
+    // is clicked, so a "stage stays square" report can be diagnosed from a
+    // screenshot of the log panel instead of asking the user to run DevTools
+    // commands. Remove once the square-stuck bug is confirmed fixed.
+    try {
+      const after = state.clips && state.clips[state.activeClip];
+      logLine(`[ratio-debug] clicked=${v} activeClip=${state.activeClip} ` +
+        `outputFormat=${after?.outputFormat} cropAspect=${after?.cropAspect} ` +
+        `splitCrop=${!!after?.splitCrop} splitPending=${!!after?.splitPending} ` +
+        `trackPlan=${!!after?.trackPlan} smartTracked=${!!after?.smartTracked} ` +
+        `effectiveFormat=${effectiveFormat(v)}`, 'yellow');
+    } catch {}
     applyStageAspect(v);   // also calls dashLiveRefresh() internally
     renderGallery();
   });
@@ -1489,6 +1589,18 @@ function renderClipPanel() {
     b.style.borderColor = 'var(--lime)';
     await saveCfg({ captionKinetic: b.dataset.kin || '' });
     previewApplyClipOpts();
+    // [KIN-DEBUG] Temporary — confirms whether the preset actually reached
+    // clip.cueWords / state.cueWords and whether the Dashboard thinks it is
+    // still showing the burned file (isCaptionStudioOpen/previewSubsBurned)
+    // when a user reports the change visible only in Caption Editor.
+    try {
+      const c = state.clips && state.clips[state.activeClip];
+      logLine(`[kin-debug] kin=${state.cfg.captionKinetic} activeClip=${state.activeClip} ` +
+        `subsBurned=${c?.subsBurned} previewSubsBurned=${state.previewSubsBurned} ` +
+        `dashCleanClip=${dashCleanClip === c} dashLiveActive=${dashLive?.active} ` +
+        `captionStudioOpen=${isCaptionStudioOpen()} ` +
+        `stateCueWordsN=${(state.cueWords||[]).length} clipCueWordsN=${(c?.cueWords||[]).length}`, 'yellow');
+    } catch {}
   }));
   // Box highlight, "Gaya kata" (word-state captions), Efek video and Hook pembuka were
   // removed from Clip Options — switch off anything still saved so it cannot apply unseen.
@@ -6584,31 +6696,93 @@ async function openSettings() {
   const updateBtn = $id('sv_checkUpdateBtn');
   const updateStatus = $id('sv_updateStatus');
   if (updateBtn) {
+    // [IN-APP-UPDATE] Old flow only ever offered "Buka halaman unduhan" (OS
+    // browser → GitHub → re-run the installer by hand). window.socl.autoUpdate
+    // (src/sevnt-auto-update.js, electron-updater) downloads + installs without
+    // leaving the app. A dev run (no app-update.yml) or a build predating this
+    // feature reports 'updater_unavailable'/'dev_mode' — fall back to the old
+    // GitHub-page button rather than dead-ending the user.
+    const offerGithubFallback = (label) => {
+      if (!updateStatus) return;
+      const dl = document.createElement('button');
+      dl.type = 'button';
+      dl.className = 'ghost-btn';
+      dl.style.marginLeft = '8px';
+      dl.textContent = label;
+      dl.onclick = () => window.socl.openDownloadPage();
+      updateStatus.appendChild(dl);
+    };
     updateBtn.onclick = async () => {
       updateBtn.disabled = true;
       const prevLabel = updateBtn.textContent;
       updateBtn.textContent = 'Mengecek…';
       if (updateStatus) updateStatus.textContent = '';
       try {
-        const res = await window.socl.checkUpdate();
-        if (!res.ok && /tidak ada tag rilis/i.test(String(res.error || ''))) {
-          // No app release published yet = nothing newer than this build.
-          if (updateStatus) updateStatus.textContent = 'Ini sudah versi terbaru.';
-        } else if (!res.ok) {
-          if (updateStatus) updateStatus.textContent = `Gagal cek update: ${res.error || 'tidak diketahui'}`;
-        } else if (res.hasUpdate) {
+        const au = await window.socl.autoUpdate.check();
+        if (au.ok && au.hasUpdate) {
           if (updateStatus) {
-            updateStatus.innerHTML = `Versi ${res.isBeta ? 'beta ' : ''}baru tersedia: <b>v${esc(res.latest)}</b> →`;
-            const dl = document.createElement('button');
-            dl.type = 'button';
-            dl.className = 'primary-btn';
-            dl.style.marginLeft = '8px';
-            dl.textContent = 'Buka halaman unduhan';
-            dl.onclick = () => window.socl.openDownloadPage();
-            updateStatus.appendChild(dl);
+            updateStatus.innerHTML = `Versi baru tersedia: <b>v${esc(au.latest)}</b> → `;
+            const bar = document.createElement('div');
+            bar.className = 'trk-progress-bar';
+            bar.style.cssText = 'display:inline-block;width:120px;height:6px;border-radius:3px;background:#2a2a30;vertical-align:middle;margin:0 8px;overflow:hidden;';
+            const fill = document.createElement('div');
+            fill.style.cssText = 'height:100%;width:0%;background:var(--accent,#5b8cff);transition:width .2s;';
+            bar.appendChild(fill);
+            const installBtn = document.createElement('button');
+            installBtn.type = 'button';
+            installBtn.className = 'primary-btn';
+            installBtn.textContent = 'Unduh & pasang';
+            const offProg = window.socl.autoUpdate.onProgress((p) => {
+              if (p.phase === 'downloading') {
+                bar.hidden = false;
+                fill.style.width = Math.round(p.percent || 0) + '%';
+                installBtn.textContent = `Mengunduh… ${Math.round(p.percent || 0)}%`;
+              } else if (p.phase === 'downloaded') {
+                installBtn.textContent = 'Pasang & mulai ulang';
+                installBtn.disabled = false;
+                installBtn.onclick = () => { installBtn.disabled = true; installBtn.textContent = 'Memasang…'; window.socl.autoUpdate.install(); };
+              } else if (p.phase === 'error') {
+                installBtn.disabled = false;
+                installBtn.textContent = 'Coba lagi';
+                updateStatus.appendChild(document.createTextNode(` — gagal: ${p.error || 'tidak diketahui'}`));
+                offerGithubFallback('Buka halaman unduhan');
+              }
+            });
+            installBtn.onclick = async () => {
+              installBtn.disabled = true;
+              installBtn.textContent = 'Mengunduh…';
+              const dres = await window.socl.autoUpdate.download();
+              if (!dres.ok) {
+                installBtn.disabled = false;
+                installBtn.textContent = 'Coba lagi';
+                offerGithubFallback('Buka halaman unduhan');
+              }
+            };
+            updateStatus.appendChild(bar);
+            updateStatus.appendChild(installBtn);
+            // offProg is intentionally left running — the card re-renders (and
+            // re-wires a fresh listener) every time Settings reopens, same as
+            // every other overwrite-safe .onclick on this panel.
+            void offProg;
           }
+        } else if (au.ok && !au.hasUpdate) {
+          if (updateStatus) updateStatus.textContent = `Ini sudah versi terbaru (v${esc(au.current || '')}).`;
         } else {
-          if (updateStatus) updateStatus.textContent = `Ini sudah versi terbaru (v${esc(res.current)}).`;
+          // updater_unavailable (old build) / dev_mode (no app-update.yml) /
+          // network error — same GitHub-releases check the old button did.
+          const res = await window.socl.checkUpdate();
+          if (!res.ok && /tidak ada tag rilis/i.test(String(res.error || ''))) {
+            if (updateStatus) updateStatus.textContent = 'Ini sudah versi terbaru.';
+          } else if (!res.ok) {
+            if (updateStatus) updateStatus.textContent = `Gagal cek update: ${res.error || 'tidak diketahui'}`;
+          } else if (res.hasUpdate) {
+            if (updateStatus) {
+              updateStatus.innerHTML = `Versi ${res.isBeta ? 'beta ' : ''}baru tersedia: <b>v${esc(res.latest)}</b> →`;
+              offerGithubFallback('Buka halaman unduhan');
+            }
+          } else {
+            if (updateStatus) updateStatus.textContent = `Ini sudah versi terbaru (v${esc(res.current)}).`;
+          }
         }
       } catch (e) {
         if (updateStatus) updateStatus.textContent = 'Gagal cek update: tidak ada koneksi.';
@@ -8466,13 +8640,21 @@ function ensureTokens(cue) {
 // that have no word-level data. Shared by rechunkCues and rechunkCuesCustom so
 // both re-chunk modes start from the identical flat word list.
 function flattenClipWords(clip) {
-  const cues = Array.isArray(clip.cueWords) ? clip.cueWords : [];
-  if (!cues.length) return [];
+  // [FLATTEN-NO-CUES-GUARD] This used to bail to [] whenever clip.cueWords
+  // was momentarily empty — but clip.words (the real per-word timing list)
+  // needs no cueWords at all. That early return made previewApplyClipOpts()
+  // SILENTLY skip committing the new preset's chunking back to clip.cueWords
+  // (see its call site), so the dashboard preview showed the new preset
+  // (state.cueWords, always updated) while Caption Editor's Words tab — which
+  // reads clip.cueWords — kept stale/empty cues and per-word clicks did
+  // nothing. Check clip.words FIRST, independent of cueWords.
   if (Array.isArray(clip.words) && clip.words.length) {
     return clip.words
       .filter(w => w && w.text && isFinite(+w.start) && isFinite(+w.end))
       .map(w => ({ text: w.text, style: w.style ? { ...w.style } : undefined, start: +w.start, end: +w.end }));
   }
+  const cues = Array.isArray(clip.cueWords) ? clip.cueWords : [];
+  if (!cues.length) return [];
   // Legacy fallback: flatten existing chunk cues with even per-word spacing.
   const flat = [];
   cues.forEach(c => {
@@ -8868,7 +9050,18 @@ async function prepareEditPlate(clip, clipIdx) {
 function openCaptionEditor(clipIdx) {
   try { hideHistoryPage(); } catch {}
   const short = state.clips[clipIdx];
-  if (short?.previewShort && short.previewOnly && !short.editPlate) {
+  // [FRESH-CLIP-PLATE] A clip straight out of Find Highlight (not Fast Mode)
+  // has no clip.rawFile — the pipeline's initial cut only ever records
+  // clip.file, which already has that run's captions burned in (see
+  // runPipeline's clips.map in pipeline-inverse-v1.js). exitProxy() falls back
+  // to clip.editPlate || clip.rawFile || clip.file, so with neither of the
+  // first two set it silently showed that stale burned file — font/preset/
+  // kinetic edits changed state.cfg and the live overlay fine, but the PIXELS
+  // underneath still had the old look baked in, so nothing looked different.
+  // Same fix Fast Mode already had below, just no longer gated to it.
+  const needsPlate = !short?.editPlate && !short?.rawFile
+    && (short?.previewOnly || short?.subsBurned || short?.titlesBurned || short?.fxBurned);
+  if (needsPlate) {
     if (!editPlateBusy) prepareEditPlate(short, clipIdx).then(() => { short.editPlate = short.editPlate || short.rawFile; openCaptionEditor(clipIdx); });
     return;
   }

@@ -70,4 +70,5 @@ jobs:
           path: |
             release/*.exe
             release/*.dmg
+            release/*.yml
           if-no-files-found: error
