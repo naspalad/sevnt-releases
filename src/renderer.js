@@ -6719,6 +6719,7 @@ async function openSettings() {
       if (updateStatus) updateStatus.textContent = '';
       try {
         const au = await window.socl.autoUpdate.check();
+        try { logLine('[UPDATE-CHECK-DEBUG] ' + JSON.stringify(au), 'yellow'); } catch {}
         if (au.ok && au.hasUpdate) {
           if (updateStatus) {
             updateStatus.innerHTML = `Versi baru tersedia: <b>v${esc(au.latest)}</b> → `;
@@ -6785,6 +6786,7 @@ async function openSettings() {
           }
         }
       } catch (e) {
+        try { logLine('[UPDATE-CHECK-DEBUG] threw: ' + (e && e.message || e), 'yellow'); } catch {}
         if (updateStatus) updateStatus.textContent = 'Gagal cek update: tidak ada koneksi.';
       } finally {
         updateBtn.disabled = false;
