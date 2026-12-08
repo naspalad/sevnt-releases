@@ -723,6 +723,7 @@ async function saveCfg(patch) {
   // a stale style/font (the last-chosen style wouldn't stick). Object.assign keeps
   // the identity, so `c` stays live and the preview is truly realtime.
   Object.assign(state.cfg, patch);
+  captureClipStyle();   // [PER-CLIP-STYLE]
   dashStyleEdited(patch);
   for (const k of Object.keys(patch)) cfgPatchGen.set(k, gen);
   const saved = await window.socl.setSettings({ ...state.cfg });
@@ -1717,6 +1718,89 @@ function effectiveFormat(base) {
 let dashLive = null;
 let dashCleanFromPanel = false;   // true: clean preview was asked by a Clip-panel edit (false: by leaving the Editor)
 let dashCleanClip = null;   // clip whose caption/title style is being edited: preview shows the clean master + live captions
+// [REPORT-INDEX] A clip's slot in report.json, which is NOT its position in state.clips once a clip was deleted
+// (deleted ones keep their slot). Everything sent to the main process must use this, or it writes to another clip.
+function reportIdx(clip, pos) {
+  return clip && Number.isInteger(clip._clipIndexInSession) ? clip._clipIndexInSession : pos;
+}
+
+// [PER-CLIP-STYLE] state.cfg holds ONE caption style. Each clip keeps its own copy here: it is loaded into state.cfg
+// when the clip is shown/edited, and its render payload uses it. Keyed by source+range, which survives a re-render.
+const CAP_STYLE_KEY = 'sevnt.clipStyles';
+const CAP_STYLE_FIELDS = ['subtitleStyle', 'subtitleFont', 'subtitleTracking', 'subtitleOffsetMs', 'subtitleFontSize', 'subtitleY', 'subtitleX',
+  'subtitleAnim', 'subtitleGlow', 'subtitleBoxColor', 'subtitleCase', 'subtitleWordsPerChunk', 'captionKinetic', 'captionColorMode',
+  'captionSolid', 'captionMix', 'captionDim', 'emojiStickers'];
+let capStyles = null;
+let capStyleOwner = null;   // key of the clip whose style is in state.cfg right now
+function capStyleStore() {
+  if (!capStyles) { try { capStyles = JSON.parse(localStorage.getItem(CAP_STYLE_KEY) || '{}') || {}; } catch { capStyles = {}; } }
+  return capStyles;
+}
+function capStyleKey(c) { return c ? (c.srcVideo ? `${c.srcVideo}|${c.start}|${c.end}` : (c.file || '')) : ''; }
+function capStyleNow() {
+  const out = {};
+  for (const k of CAP_STYLE_FIELDS) if (state.cfg && state.cfg[k] !== undefined) out[k] = state.cfg[k];
+  return JSON.parse(JSON.stringify(out));
+}
+function capStyleWrite() {
+  const store = capStyleStore();
+  const keys = Object.keys(store);
+  for (const k of keys.slice(0, Math.max(0, keys.length - 1000))) delete store[k];
+  try { localStorage.setItem(CAP_STYLE_KEY, JSON.stringify(store)); } catch {}
+}
+function captureClipStyle() {
+  if (!capStyleOwner || !state.cfg) return;
+  capStyleStore()[capStyleOwner] = capStyleNow();
+  capStyleWrite();
+}
+function useClipStyle(clip) {
+  const key = capStyleKey(clip);
+  if (!key || !state.cfg) return;
+  captureClipStyle();
+  const store = capStyleStore();
+  // Pin every clip that has no style yet BEFORE anything changes, so editing one never restyles the others.
+  const base = capStyleNow();
+  for (const c of state.clips || []) { const k = capStyleKey(c); if (k && !store[k]) store[k] = base; }
+  if (!store[key]) store[key] = base;
+  capStyleOwner = key;
+  capStyleWrite();
+  const patch = {};
+  for (const [k, v] of Object.entries(store[key])) if (JSON.stringify(state.cfg[k]) !== JSON.stringify(v)) patch[k] = v;
+  if (!Object.keys(patch).length) return;
+  Object.assign(state.cfg, JSON.parse(JSON.stringify(patch)));
+  const gen = ++cfgSaveGen;   // a saveCfg still in flight must not write the previous clip's values back
+  for (const k of Object.keys(patch)) cfgPatchGen.set(k, gen);
+  try { window.socl.setSettings({ ...state.cfg }); } catch {}
+  try { if (state.activePanel === 'clip') renderClipPanel(); } catch (e) { console.warn('[clip-style]', e); }
+}
+// The batch render builds one style from the current settings; each clip overrides it with its own.
+function styleForClip(clip, style) {
+  captureClipStyle();
+  const own = capStyleStore()[capStyleKey(clip)];
+  if (!own) return style;
+  const out = { ...style };
+  for (const k of Object.keys(style)) if (k in own) out[k] = own[k];
+  if ('subtitleTracking' in own) out.subtitleTracking = Math.max(-10, Math.min(30, Math.round(Number(own.subtitleTracking)) || 0));
+  return out;
+}
+
+// [UNRENDERED-PER-CLIP] dashCleanClip remembers only ONE clip, so every other edited clip fell back to its old
+// burned file after switching clip / menu / batch. Each clip answers for itself here. The list of saved-but-not-
+// rendered files lives in localStorage so it survives a History reopen and an app restart.
+const UNRENDERED_KEY = 'sevnt.unrenderedEdits';
+function unrenderedFiles() {
+  try { return new Set(JSON.parse(localStorage.getItem(UNRENDERED_KEY) || '[]')); } catch { return new Set(); }
+}
+function markUnrendered(file, on) {
+  if (!file) return;
+  const set = unrenderedFiles();
+  if (on) set.add(file); else set.delete(file);
+  try { localStorage.setItem(UNRENDERED_KEY, JSON.stringify([...set].slice(-500))); } catch {}
+}
+function needsLivePreview(c) {
+  return !!(c && c.file && c.srcVideo && (c.subsBurned || c.titlesBurned || c.fxBurned)
+    && (c.editDirty || (!c.previewOnly && (c._gen || 0) < (state.styleGen || 0))));
+}
 // Called whenever a setting is saved. Caption/title/hook settings must be visible in the preview even
 // when the loaded file has the old style burned in.
 function dashStyleEdited(patch) {
@@ -1740,7 +1824,7 @@ function dashLiveRefresh() {
       enabled: () => !els.preview.hidden && !isCaptionStudioOpen(),
       // A burned file cannot show a caption/title style change, so while the user is editing styles the
       // clean master is shown instead and the captions are drawn live on top of it.
-      forceClean: (clip) => clip === dashCleanClip,
+      forceClean: (clip) => clip === dashCleanClip || needsLivePreview(clip),
       onChange: () => { try { dashSyncBurnFlags(); } catch {} },
       getOutput: (clip) => {
         const format = formatForAspect(clip.cropAspect, clip.outputFormat || (state.cfg && state.cfg.format));
@@ -5137,7 +5221,7 @@ function openCropStudio(idx) {
     // don't crop already-burned pixels.
     const cleanSrc = clip.rawFile || clip.file;
     const payload = {
-      clipIndex: idx,
+      clipIndex: reportIdx(clip, idx),
       clipFile: cleanSrc,
       // If the master source was missing at studio open we already re-anchored
       // clipStart/clipEnd to the clip file — don't pass srcVideo, otherwise the
@@ -5171,7 +5255,7 @@ function openCropStudio(idx) {
       try {
         Object.assign(clip, { editPlate: null, manualFrame: true, trackPlan: null, smartTracked: false, splitCrop: null, splitPending: null, editDirty: true });
         const saved = await window.socl.saveClipEdits({
-          outputFile: clip.file, clipIndex: idx,
+          outputFile: clip.file, clipIndex: reportIdx(clip, idx),
           edits: { manualFrame: true, cropX: clip.cropX, cropY: clip.cropY, cropScale: clip.cropScale, cropAspect: clip.cropAspect, cropRect: clip.cropRect, cropKF: clip.cropKF, trackPlan: null, smartTracked: false, splitCrop: null, splitPending: null },
         });
         if (saved?.error) throw new Error(saved.error);
@@ -5273,6 +5357,7 @@ function openCropStudio(idx) {
       // no captions burned in; otherwise rawFile would point at a file with
       // captions already baked, and the next editor/batch render would burn
       // a second pass on top of them.
+      markUnrendered(clip.file, false);
       clip.file = res.file;
       if (res.thumbnail) clip.thumbnail = res.thumbnail;
       if (!wantSubs) clip.rawFile = res.file;
@@ -5587,11 +5672,12 @@ function hpPlayer(c) {
 function hpEdit(c) {
   const b = HP.batches.find((x) => x.id === c._jobId); if (!b) return;
   const liveIdx = c._sessionClips.map((cl, i) => i).filter((i) => !c._sessionClips[i].deleted && !c._sessionClips[i]._gone);
-  state.clips = liveIdx.map((i) => c._sessionClips[i]).map((cl) => ({
+  state.clips = liveIdx.map((i) => ({ ...c._sessionClips[i], _clipIndexInSession: i })).map((cl) => ({
     ...cl, thumbnail: c._sessionThumb,
     isHot: cl.isHot != null ? cl.isHot : ((cl.score || 0) >= 8),
     // [HISTORY-REUSE] same normalisation as before: an undefined flag would draw the live caption overlay on a burned file
     subsBurned: cl.subsBurned != null ? cl.subsBurned : false,
+    editDirty: !!cl.editDirty || unrenderedFiles().has(cl.file),   // [UNRENDERED-PER-CLIP]
   }));
   hideHistoryPage();
   const rc = document.getElementById('railClipsBtn');
@@ -5925,7 +6011,7 @@ async function prepareFinalTrack(clip, idx, label) {
   if (action !== 'track') return { final: true };
   logLine(`▶ Face tracking: ${label}`, 'lime');
   const tr = await window.socl.trackClip({
-    clipIndex: idx, srcVideo: clip.srcVideo, clipStart: clip.start, clipEnd: clip.end,
+    clipIndex: reportIdx(clip, idx), srcVideo: clip.srcVideo, clipStart: clip.start, clipEnd: clip.end,
     format: formatForAspect(clip.cropAspect, clip.outputFormat || state.cfg.format),
   }).catch((e) => ({ trackPlan: null, reason: e?.message || String(e) }));
   const out = BatchRender.finalizeTrackOutcome(tr, state.cfg.smartTrack);
@@ -6084,6 +6170,7 @@ function loadPreview(idx, opts = {}) {
   if (!c) return;
   state.activeClip = idx;
   state.currentPreviewIdx = idx;
+  useClipStyle(c);   // [PER-CLIP-STYLE]
   // [LIVE-FRAMING] Reshape the frame for THIS clip's output (crop aspect included).
   try { if (typeof window.setPhoneFmt === 'function') window.setPhoneFmt(state.cfg.format); } catch {}
   // Clear stale caption text from previous clip
@@ -7573,6 +7660,7 @@ async function deleteSelectedClips() {
     try { await window.socl.history.trashClips(d, items); }
     catch (e) { console.warn('[select-delete] trashClips', e); toast('Sebagian file gagal dihapus dari disk — klip tetap dibuang dari daftar ini.', 'err'); }
   }
+  state.clips.forEach((c, i) => { c._clipIndexInSession = reportIdx(c, i); });   // [REPORT-INDEX] before positions shift
   idx.forEach((i) => state.clips.splice(i, 1));
   state.selection.clear();
   if (state.activeClip >= idx[idx.length - 1]) state.activeClip = Math.max(0, state.activeClip - idx.filter(i => i <= state.activeClip).length);
@@ -8360,7 +8448,7 @@ function openClipReview() {
       try {
         await window.socl.saveClipMeta({
           outputFile: clip.file,
-          clipIndex: idx,
+          clipIndex: reportIdx(clip, idx),
           title: clip.title || '',
           hook: clip.hook || '',
           why: clip.why || '',
@@ -9034,7 +9122,7 @@ async function prepareEditPlate(clip, clipIdx) {
   toast('Menyiapkan video penuh untuk editor…');
   try {
     const res = await trackRender(window.socl.renderPreview({
-      clipIndex: clipIdx, clipFile: clip.rawFile || clip.file, srcVideo: clip.srcVideo,
+      clipIndex: reportIdx(clip, clipIdx), clipFile: clip.rawFile || clip.file, srcVideo: clip.srcVideo,
       clipStart: clip.start, clipEnd: clip.end, clipFormat: formatForAspect(clip.cropAspect, clip.outputFormat || state.cfg.format),
       clipResolution: state.cfg.resolution, cropX: clip.cropX ?? 50, cropY: clip.cropY ?? 50, cropScale: clip.cropScale,
       cropAspect: clip.cropAspect || null, cropRect: clip.cropRect || null, cueWords: [], titles: [], manualCaptions: [], style: {},
@@ -9106,6 +9194,7 @@ function syncCuesToClipOptions(clip) {
 function openCaptionEditorInner(clipIdx) {
   const c = state.cfg;
   const clip = state.clips[clipIdx];
+  useClipStyle(clip);   // [PER-CLIP-STYLE]
   if (!clip || (!clip.file && !clip.srcVideo)) { toast('Render clip dulu sebelum edit caption.', 'err'); return; }
   // [RAW-SRC] Snapshot the pre-edit file once. clip.file gets overwritten with the
   // burned output after "Render edit"; clip.rawFile always stays the untouched
@@ -11454,7 +11543,7 @@ function openCaptionEditorInner(clipIdx) {
   // [REVEAL-CLIP] Highlight this clip's delivered file, not the export root
   // (which, with a custom export folder, is a folder of every session).
   document.getElementById('ce_reveal').addEventListener('click', async () => {
-    const r = await window.socl.revealClip({ file: clip.file, clipIndex: clipIdx }).catch(() => null);
+    const r = await window.socl.revealClip({ file: clip.file, clipIndex: reportIdx(clip, clipIdx) }).catch(() => null);
     if (!r || !r.ok) {
       window.socl.openOutput(null);
       toast('Berkas klip ini tidak ditemukan — membuka folder hasil.', 'err');
@@ -11838,7 +11927,7 @@ function openCaptionEditorInner(clipIdx) {
     // ensureCueWords near the top of the file.
     ensureCueWords(clip, state.cfg?.subtitleWordsPerChunk);
     return {
-      clipIndex:      clipIdx,
+      clipIndex:      reportIdx(clip, clipIdx),
       // [RAW-SRC] Always send the pre-edit file, never a previously-burned one —
       // see the clip.rawFile note near the top of openCaptionEditor.
       clipFile:       clip.rawFile || clip.file,
@@ -11916,7 +12005,7 @@ function openCaptionEditorInner(clipIdx) {
     btn.disabled = true; btn.textContent = 'Rendering…';
     stat.innerHTML = `Rendering accurate preview proxy (480p)… <b id="ce_pct2">0%</b> <button id="ce_cancel2" class="ghost-btn" style="margin-left:8px;padding:2px 10px;font-size:11px">Cancel</button>`;
     const offPvProg = window.socl.onRenderProgress?.((d) => {   // [RENDER-PROGRESS]
-      if (!d || !d.preview || d.clipIndex !== clipIdx) return;
+      if (!d || !d.preview || d.clipIndex !== reportIdx(clip, clipIdx)) return;
       const el = document.getElementById('ce_pct2'); if (el) el.textContent = `${d.pct}%`;
     }) || null;
     const cb2 = document.getElementById('ce_cancel2');
@@ -11969,11 +12058,12 @@ function openCaptionEditorInner(clipIdx) {
       bakeCueWordOffsets();
       ensureCueWords(clip, state.cfg?.subtitleWordsPerChunk);
       const saved = await window.socl.saveClipEdits({
-        outputFile: clip.file, clipIndex: clipIdx,
+        outputFile: clip.file, clipIndex: reportIdx(clip, clipIdx),
         edits: { cueWords: clip.cueWords, titles: clip.titles, manualCaptions: clip.manualCaptions, timeline: clip.timeline, broll: clip.broll, watermarkOverride: clip.watermarkOverride },
       });
       if (saved?.error) throw new Error(saved.error);
       clip.editDirty = true; clip._applyEditSeen = false;
+      markUnrendered(clip.file, true);
       state.batchBarDismissed = false;
       if (stat) stat.textContent = '✓ Tersimpan — diproses saat export.';
       if (!silentToast) toast('✓ Tersimpan — diproses saat export');
@@ -12963,8 +13053,10 @@ async function batchRenderClips(indices, hooks = {}) {
       Math.min(100, ((completedCount + inflight) / indices.length) * 100));
   };
   offRenderProgress = window.socl.onRenderProgress?.((d) => {
-    if (!d || d.preview || !live.has(d.clipIndex)) return;
-    live.set(d.clipIndex, Math.max(live.get(d.clipIndex), (Number(d.pct) || 0) / 100));
+    if (!d || d.preview) return;
+    const pos = [...live.keys()].find((i) => reportIdx(state.clips[i], i) === d.clipIndex);
+    if (pos === undefined) return;
+    live.set(pos, Math.max(live.get(pos), (Number(d.pct) || 0) / 100));
     paintBatch();
   }) || null;
   const { cancelledAt: startedCount } = await BatchRender.runWithConcurrency(indices, workers, async (idx, n) => {
@@ -12984,7 +13076,7 @@ async function batchRenderClips(indices, hooks = {}) {
       if (clip.splitPending) {
         const { srcVideo, clipFormat, splitCrop } = clip.splitPending;
         const baked = await window.socl.applyCrop({
-          clipIndex: idx, clipFile: clip.rawFile || clip.file, srcVideo, clipStart: clip.start, clipEnd: clip.end,
+          clipIndex: reportIdx(clip, idx), clipFile: clip.rawFile || clip.file, srcVideo, clipStart: clip.start, clipEnd: clip.end,
           clipFormat, clipResolution: state.cfg.resolution, splitCrop,
         });
         const bakedOut = BatchRender.interpretRenderResult(baked);
@@ -12996,7 +13088,7 @@ async function batchRenderClips(indices, hooks = {}) {
     const res = await window.socl.renderEdit({
       previewShort: !!(finalize && clip.previewShort),   // [PREVIEW-SHORT]
       finalize,   // [FAST-MODE] main.js persists previewOnly:false + trackPlan
-      clipIndex:      idx,
+      clipIndex: reportIdx(clip, idx),
       // [RAW-SRC] The clean pre-edit plate, exactly like buildCePayload and
       // Crop Studio send. This used to be clip.file — which after a
       // burn-subtitles run IS the already-burned deliverable. It only
@@ -13033,7 +13125,7 @@ async function batchRenderClips(indices, hooks = {}) {
       trackPlan:      clip.trackPlan || null,
       titles:         exportTitles(clip),   // [TITLE-V1] [HOOK-EXPORT]
       manualCaptions: Array.isArray(clip.manualCaptions) ? clip.manualCaptions : [],   // [MANUAL-CAPTION]
-      style,
+      style: styleForClip(clip, style),
       /* [WM-V1] Project default merged with per-clip override */
       watermark:      currentWatermark(clip),
       /* [AI-STICKER-CACHE] Per-clip, like trackPlan/titles above. */
@@ -13067,6 +13159,7 @@ async function batchRenderClips(indices, hooks = {}) {
     // This clip is now rendered with the current styling — it no longer owes
     // the "N edit di Caption Editor · re-render?" nag.
     clip.editDirty  = false;
+    markUnrendered(clip.file, false);
     clip._gen       = state.styleGen || 0;   // [EXPORT] rendered with the style as it is now
     if (finalize) { clip.previewOnly = false; clip.previewShort = false; clip.editPlate = null; clip.smartTracked = !!clip.trackPlan; }   // [FAST-MODE]
     return { label };
@@ -13884,7 +13977,7 @@ function openGamingSplitStudio(idx) {
 
     const cleanSrc = clip.rawFile || clip.file;
     const payload = {
-      clipIndex: idx,
+      clipIndex: reportIdx(clip, idx),
       clipFile: cleanSrc,
       srcVideo: fellBackToClipFile ? null : (clip.srcVideo || null),
       clipStart, clipEnd,
@@ -13912,7 +14005,7 @@ function openGamingSplitStudio(idx) {
         const pending = { srcVideo: payload.srcVideo, clipFormat: payload.clipFormat, splitCrop: payload.splitCrop };
         Object.assign(clip, { splitPending: pending, manualFrame: true, cropAspect: null, cropRect: null, cropKF: null, trackPlan: null, smartTracked: false, editDirty: true });
         const saved = await window.socl.saveClipEdits({
-          outputFile: clip.file, clipIndex: idx,
+          outputFile: clip.file, clipIndex: reportIdx(clip, idx),
           edits: { splitPending: pending, manualFrame: true, cropAspect: null, cropRect: null, cropKF: null, trackPlan: null, smartTracked: false },
         });
         if (saved?.error) throw new Error(saved.error);
@@ -14566,7 +14659,7 @@ function telegramSetupDialog() {
       clearTimeout(ti._t);
       ti._t = setTimeout(() => {
         if (!c.file) return;
-        window.socl.saveClipMeta({ outputFile: c.file, clipIndex: cur, title: c.title || '', hook: c.hook || '', why: c.why || '' }).catch(() => {});
+        window.socl.saveClipMeta({ outputFile: c.file, clipIndex: reportIdx(c, cur), title: c.title || '', hook: c.hook || '', why: c.why || '' }).catch(() => {});
         try { renderGallery(); } catch {}
       }, 500);
       const chip = root && root.querySelector(`.exp-chip[data-i="${cur}"]`); if (chip) chip.title = c.title || '';
@@ -14589,7 +14682,7 @@ function telegramSetupDialog() {
     lock(true);
     const reveal = async () => {
       const first = clips()[idxs[0]];
-      const r = idxs.length === 1 && first && first.file ? await window.socl.revealClip({ file: first.file, clipIndex: idxs[0] }).catch(() => null) : null;
+      const r = idxs.length === 1 && first && first.file ? await window.socl.revealClip({ file: first.file, clipIndex: reportIdx(first, idxs[0]) }).catch(() => null) : null;
       if (!r || !r.ok) await window.socl.openOutput(null);
     };
     const label = (i) => clips()[i] && (clips()[i].title || `Clip ${i + 1}`);
@@ -14663,8 +14756,10 @@ function telegramSetupDialog() {
         });
       }
       offProg = window.socl.onRenderProgress ? window.socl.onRenderProgress((d) => {
-        if (!d || d.preview || !r.has(d.clipIndex) || r.get(d.clipIndex) >= 100) return;
-        r.set(d.clipIndex, Math.max(r.get(d.clipIndex), Math.min(99, Number(d.pct) || 0)));
+        if (!d || d.preview) return;
+        const pos = [...r.keys()].find((i) => reportIdx(clips()[i], i) === d.clipIndex);
+        if (pos === undefined || r.get(pos) >= 100) return;
+        r.set(pos, Math.max(r.get(pos), Math.min(99, Number(d.pct) || 0)));
         if (typeof d.stage === 'string') lastStage = d.stage;
         paint();
       }) : null;
